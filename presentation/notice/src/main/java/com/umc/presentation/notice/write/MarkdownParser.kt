@@ -119,9 +119,14 @@ internal object MarkdownParser {
     }
 
     private fun wrapCleanToken(raw: String, token: InlineToken, inner: String): String = buildString {
+        // 빈 자식 제거로 드러난 공백이 대칭 마커를 무효화하지 않도록 바깥으로 옮긴다.
+        val leading = if (token.kind.closingMarker != null) inner.takeWhile { it.isWhitespace() } else ""
+        val trailing = if (token.kind.closingMarker != null) inner.takeLastWhile { it.isWhitespace() } else ""
+        append(leading)
         appendMarkdownBoundary(this, raw.substring(token.start, token.innerStart))
-        append(inner)
+        append(inner, leading.length, inner.length - trailing.length)
         appendMarkdownBoundary(this, raw.substring(token.innerEnd, token.end))
+        append(trailing)
     }
 
     /** 제거된 아티팩트 양옆의 토큰만 살피며, 일반 본문은 다시 직렬화하지 않는다. */

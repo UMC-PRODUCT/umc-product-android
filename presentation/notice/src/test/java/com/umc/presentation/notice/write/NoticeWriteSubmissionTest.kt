@@ -1,5 +1,8 @@
 package com.umc.presentation.notice.write
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -122,6 +125,42 @@ class NoticeWriteSubmissionTest {
             assertEquals(raw, prepareNoticeAiInput(raw))
         }
         assertEquals("**본문**\n", prepareNoticeAiInput("<u></u>**본문**\u200B\r\n"))
+    }
+
+    @Test
+    fun `빈 태그 제거로 드러난 대칭 마커의 경계 공백은 밖으로 옮기고 본문 서식을 보존한다`() {
+        val markers = listOf("_" to "_", "*" to "*", "**" to "**", "***" to "***", "**_" to "_**", "~~" to "~~")
+        for ((open, close) in markers) {
+            val cases = mapOf(
+                "$open<u></u> 본문$close" to " ${open}본문$close",
+                "${open}본문 <u></u>$close" to "${open}본문$close ",
+                "$open<u></u> \t본문\t <mark></mark>$close" to " \t${open}본문$close\t ",
+            )
+            cases.forEach { (raw, expected) ->
+                val saved = MarkdownEditActions.sanitizeForSubmit(raw)
+                val before = MarkdownVisualTransformation(Color.Unspecified, Color.Unspecified).parse(raw).transformed.text
+                val after = MarkdownVisualTransformation(Color.Unspecified, Color.Unspecified, isReadOnly = true).parse(saved).transformed.text
+                assertEquals(raw, expected, saved)
+                assertEquals(raw, before.text, after.text)
+                assertEquals(raw, bodyStyles(before), bodyStyles(after))
+                assertEquals(raw, saved, MarkdownEditActions.sanitizeForSubmit(saved))
+            }
+        }
+    }
+
+    @Test
+    fun `경계 공백 보정은 코드 링크 태그 안의 원문 공백을 이동하지 않는다`() {
+        val code = "`_<u></u> 본문_`"
+        assertEquals(code, MarkdownEditActions.sanitizeForSubmit(code))
+        assertEquals("[ 본문 ](https://a.dev/_path_)",
+            MarkdownEditActions.sanitizeForSubmit("[<u></u> 본문 <u></u>](https://a.dev/_path_)"))
+        assertEquals("<u> 본문 </u>", MarkdownEditActions.sanitizeForSubmit("<u><mark></mark> 본문 <mark></mark></u>"))
+    }
+
+    private fun bodyStyles(text: AnnotatedString) = text.text.indices.filter { !text.text[it].isWhitespace() }.map { index ->
+        val style = text.spanStyles.filter { index >= it.start && index < it.end }
+            .fold(SpanStyle()) { result, span -> result.merge(span.item) }
+        Triple(style.fontStyle, style.fontWeight, style.textDecoration)
     }
 
 }
