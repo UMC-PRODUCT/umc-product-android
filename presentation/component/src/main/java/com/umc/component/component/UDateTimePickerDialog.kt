@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.umc.component.R
 import com.umc.component.theme.*
+import com.umc.domain.model.DateTimePickerInitial
 import com.umc.domain.model.UDomainFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -43,7 +44,7 @@ import java.util.TimeZone
  * @param onDismiss 취소 버튼 클릭 또는 다이얼로그 바깥 영역 클릭 시 호출되는 콜백.
  * @param isAllday 하루 종일 여부. `true` 설정 시 시간 입력 필드가 숨겨지고 날짜만 입력받습니다. (기본값: false)
  * @param isStartTime 하루 종일(`isAllday = true`)일 때, 시간의 시작(00:00:00.000)인지 종료(23:59:59.999)인지 지정합니다. (기본값: true)
- * @param initialUtcDateTime 다이얼로그를 열 때 미리 채울 UTC ISO 시각 문자열. `null`이거나 파싱할 수 없으면 빈 입력으로 시작합니다.
+ * @param initialUtcDateTime 다이얼로그를 열 때 미리 채울 UTC ISO 시각 문자열. 일반 시간 선택에서 입력값이 같으면 초·소수초를 포함한 원문을 반환합니다. `null`이거나 파싱할 수 없으면 빈 입력으로 시작합니다.
  *
   **/
 
@@ -329,7 +330,14 @@ fun UDateTimePickerDialog(
                             }
 
                             val utcResult = sdf.format(cal.time)
-                            onConfirm(utcResult)
+                            onConfirm(
+                                resolveDateTimePickerResult(
+                                    initialUtcDateTime = initialUtcDateTime,
+                                    selection = DateTimePickerInitial(dateInput, timeInput, isAm),
+                                    isAllday = isAllday,
+                                    utcResult = utcResult,
+                                )
+                            )
                         }
                     },
                     backgroundColor = if (isConfirmEnabled) main500() else grey50(),
@@ -341,6 +349,21 @@ fun UDateTimePickerDialog(
             }
         }
     )
+}
+
+internal fun resolveDateTimePickerResult(
+    initialUtcDateTime: String?,
+    selection: DateTimePickerInitial,
+    isAllday: Boolean,
+    utcResult: String,
+): String {
+    // 분 단위 입력이 그대로라면 숨겨진 초·소수초도 보존해 기존 투표가 변경된 것으로 처리되지 않게 한다.
+    if (!isAllday && initialUtcDateTime != null &&
+        selection == UDomainFormat.parseDateTimePickerInitial(initialUtcDateTime)
+    ) {
+        return initialUtcDateTime
+    }
+    return utcResult
 }
 
 /**
