@@ -121,4 +121,36 @@ class NoticeMarkdownSanitizerTest {
             NoticeMarkdownSanitizer.countViolations(crInCode))
     }
 
+    @Test
+    fun `머리말과 코드펜스는 감싸는 순서에 상관없이 제거한다`() {
+        listOf(
+            "다음은 요약입니다:\n```markdown\n# 제목\n```",
+            "```markdown\n다음은 요약입니다.\n# 제목\n```",
+            "아래는 결과입니다.\n```markdown\n다음은 요약입니다.\n# 제목\n```",
+        ).forEach { raw ->
+            assertEquals(raw, "# 제목", NoticeMarkdownSanitizer.sanitize(raw))
+        }
+    }
+
+    @Test
+    fun `링크 라벨의 홀로 남은 백틱은 링크 밖 코드와 연결하지 않는다`() {
+        val raw = "[백틱 ` 설명](https://example.com) `<mark>코드</mark>`"
+        assertEquals(raw, NoticeMarkdownSanitizer.sanitize(raw))
+        assertEquals(0, NoticeMarkdownSanitizer.countViolations(raw))
+        val codeFirst = "`[<mark>코드</mark>](https://a.dev)` <mark>강조</mark>"
+        assertEquals("`[<mark>코드</mark>](https://a.dev)` <mark color=\"0.686,0.322,0.871,0.350\">강조</mark>",
+            NoticeMarkdownSanitizer.sanitize(codeFirst))
+    }
+
+    @Test
+    fun `링크 라벨 서식만 재귀 보정하고 URL과 라벨 코드는 보존한다`() {
+        val raw = "[** label ** `<mark>코드</mark>` <mark>강조</mark>](https://a.dev/<mark>)"
+        val expected = "[**label** `<mark>코드</mark>` <mark color=\"0.686,0.322,0.871,0.350\">강조</mark>](https://a.dev/<mark>)"
+        assertEquals(2, NoticeMarkdownSanitizer.countViolations(raw))
+        assertEquals(expected, NoticeMarkdownSanitizer.sanitize(raw))
+        assertEquals(0, NoticeMarkdownSanitizer.countViolations(expected))
+        assertEquals("- 파트 · [A|B](https://a.dev/x|y)",
+            NoticeMarkdownSanitizer.sanitize("| 파트 | [A|B](https://a.dev/x|y) |"))
+    }
+
 }

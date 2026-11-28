@@ -24,6 +24,7 @@ object NoticeMarkdownSanitizer {
     private val MARKER_INNER_SPACE = Regex("(\\*{1,3}|~~)[ \\t]+([^*~\\s][^\\n]*?)[ \\t]+(\\1)")
     private val BLOCK_MARKER_NO_SPACE = Regex("^(#{1,3}|>)([^\\s#>])", RegexOption.MULTILINE)
     private val PAREN_NUMBER_LIST = Regex("^(\\d+)\\)[ \\t]+", RegexOption.MULTILINE)
+    private val INLINE_LINK = Regex("""\[((?:\\.|[^\\\]\n])+)\]\(((?:\\.|[^\\)\n])+)\)""")
     private val INLINE_CODE = Regex("""`(?:\\.|[^\\`\n])+`""")
     private val COLORLESS_HIGHLIGHT = Regex("<mark>")
     private const val DEFAULT_HIGHLIGHT = "<mark color=\"0.686,0.322,0.871,0.350\">"
@@ -32,8 +33,9 @@ object NoticeMarkdownSanitizer {
     fun countViolations(text: String): Int {
         val normalized = normalizeNewlines(text)
         return CODE_FENCE.findAll(normalized).count() + LEADING_PREAMBLE.findAll(normalized).count() +
+            countInlineViolations(normalized) +
             listOf(HORIZONTAL_RULE, TABLE_SEPARATOR, TABLE_ROW, CHECKBOX, PAREN_NUMBER_LIST,
-                MARKER_INNER_SPACE, BLOCK_MARKER_NO_SPACE, COLORLESS_HIGHLIGHT).sumOf { pattern ->
+                BLOCK_MARKER_NO_SPACE).sumOf { pattern ->
                 var count = 0
                 forEachPlainMatch(normalized, pattern) { match ->
                     if (pattern != TABLE_ROW || !TABLE_SEPARATOR.matches(match.value)) count++
@@ -45,8 +47,11 @@ object NoticeMarkdownSanitizer {
     /** 모델 출력에서 코드 원문과 빈 줄을 보존하며 지원 문법을 보정한다. */
     fun sanitize(raw: String): String {
         var text = normalizeNewlines(raw)
-        text = CODE_FENCE.replace(text, "")
-        text = LEADING_PREAMBLE.replace(text, "")
+        do {
+            val previous = text
+            text = LEADING_PREAMBLE.replace(text, "")
+            text = CODE_FENCE.replace(text, "")
+        } while (text != previous)
         text = replaceOutsideCode(text, TABLE_SEPARATOR) { "" }
         text = replaceOutsideCode(text, TABLE_ROW) { m ->
             val cells = tableCells(m.groupValues[1])
@@ -55,11 +60,38 @@ object NoticeMarkdownSanitizer {
         text = replaceOutsideCode(text, HORIZONTAL_RULE) { "" }
         text = replaceOutsideCode(text, CHECKBOX) { it.groupValues[1] + "- " }
         text = replaceOutsideCode(text, PAREN_NUMBER_LIST) { it.groupValues[1] + ". " }
-        text = replaceOutsideCode(text, MARKER_INNER_SPACE) {
+        text = replaceOutsideCode(text, BLOCK_MARKER_NO_SPACE) { it.groupValues[1] + " " + it.groupValues[2] }
+        return sanitizeInline(text)
+    }
+
+    private fun sanitizeInline(text: String): String {
+        val labels = buildString {
+            var cursor = 0
+            forEachProtectedInline(text) { match, isLink ->
+                append(text, cursor, match.range.first)
+                if (isLink) {
+                    append('[').append(sanitizeInline(match.groupValues[1])).append("](")
+                        .append(match.groupValues[2]).append(')')
+                } else append(match.value)
+                cursor = match.range.last + 1
+            }
+            append(text, cursor, text.length)
+        }
+        val spaces = replaceOutsideCode(labels, MARKER_INNER_SPACE) {
             it.groupValues[1] + it.groupValues[2].trim() + it.groupValues[3]
         }
-        text = replaceOutsideCode(text, BLOCK_MARKER_NO_SPACE) { it.groupValues[1] + " " + it.groupValues[2] }
-        return replaceOutsideCode(text, COLORLESS_HIGHLIGHT) { DEFAULT_HIGHLIGHT }
+        return replaceOutsideCode(spaces, COLORLESS_HIGHLIGHT) { DEFAULT_HIGHLIGHT }
+    }
+
+    private fun countInlineViolations(text: String): Int {
+        var count = 0
+        listOf(MARKER_INNER_SPACE, COLORLESS_HIGHLIGHT).forEach { pattern ->
+            forEachPlainMatch(text, pattern) { count++ }
+        }
+        forEachProtectedInline(text) { match, isLink ->
+            if (isLink) count += countInlineViolations(match.groupValues[1])
+        }
+        return count
     }
 
     private fun replaceOutsideCode(text: String, pattern: Regex, replacement: (MatchResult) -> String): String =
@@ -76,7 +108,7 @@ object NoticeMarkdownSanitizer {
     private fun normalizeNewlines(text: String): String = text.replace("\r\n", "\n").replace("\r", "\n")
 
     private fun tableCells(body: String): List<String> {
-        val codes = codeRanges(body)
+        val codes = protectedInlineRanges(body)
         val cells = mutableListOf<String>()
         var start = 0
         var codeIndex = 0
@@ -92,21 +124,34 @@ object NoticeMarkdownSanitizer {
         return cells.filter { it.isNotEmpty() }
     }
 
-    private fun codeRanges(text: String): List<IntRange> {
-        val ranges = mutableListOf<IntRange>()
+    private fun protectedInlineRanges(text: String): List<IntRange> = buildList {
+        forEachProtectedInline(text) { match, _ -> add(match.range) }
+    }
+
+    /** 링크 라벨은 별도 문맥이다. 라벨의 백틱을 링크 밖의 코드와 짝짓지 않는다. */
+    private fun forEachProtectedInline(text: String, onMatch: (MatchResult, Boolean) -> Unit) {
+        fun find(pattern: Regex, from: Int): MatchResult? {
+            var cursor = from
+            while (cursor < text.length) {
+                val match = pattern.find(text, cursor) ?: return null
+                if (!isEscaped(text, match.range.first)) return match
+                cursor = match.range.first + 1
+            }
+            return null
+        }
         var cursor = 0
         while (cursor < text.length) {
-            val code = INLINE_CODE.find(text, cursor) ?: break
-            if (isEscaped(text, code.range.first)) cursor = code.range.first + 1 else {
-                ranges += code.range
-                cursor = code.range.last + 1
-            }
+            val link = find(INLINE_LINK, cursor)
+            val code = find(INLINE_CODE, cursor)
+            val isLink = link != null && (code == null || link.range.first < code.range.first)
+            val match = (if (isLink) link else code) ?: break
+            onMatch(match, isLink)
+            cursor = match.range.last + 1
         }
-        return ranges
     }
 
     private fun forEachPlainMatch(text: String, pattern: Regex, onMatch: (MatchResult) -> Unit) {
-        val codes = codeRanges(text)
+        val codes = protectedInlineRanges(text)
         var codeIndex = 0
         pattern.findAll(text).forEach { match ->
             while (codeIndex < codes.size && codes[codeIndex].last < match.range.first) codeIndex++
@@ -114,7 +159,7 @@ object NoticeMarkdownSanitizer {
             var changesCode = false
             while (index < codes.size && codes[index].first <= match.range.last) {
                 val code = codes[index++]
-                // 표의 외곽 파이프와 서식 바깥 공백만 바꾸며 완전히 포함된 코드 본문은 유지한다.
+                // 완전히 포함된 코드·링크는 유지하고 표 외곽이나 서식의 경계 공백만 바꾼다.
                 val enclosesCode = (pattern == TABLE_ROW || pattern == MARKER_INNER_SPACE) &&
                     code.first > match.range.first && code.last < match.range.last
                 if (!enclosesCode) changesCode = true
