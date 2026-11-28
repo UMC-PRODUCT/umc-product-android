@@ -181,14 +181,14 @@ object MarkdownEditActions {
         val listMatch = matchListPrefix(prevLine)
             ?: return closeMarkersOnNewline(previous, current)
 
-        val remainderOnPrevLine = prevLine.substring(listMatch.prefixLength)
-        val afterNewline = current.text.substring(cursor)
-        val nextLineBreak = afterNewline.indexOf('\n').let { if (it == -1) afterNewline.length else it }
-        val splitTail = afterNewline.substring(0, nextLineBreak)
+        val split = splitInlineAt(previous.text, newlineAt)
+        val body = sanitizeForSubmit(split.first.substring(lineStart + listMatch.prefixLength))
+        val nextLineBreak = split.second.indexOf('\n').let { if (it == -1) split.second.length else it }
+        val splitTail = sanitizeForSubmit(split.second.substring(0, nextLineBreak))
 
         // 빈 목록 줄에서 Enter → 목록 접두어와 방금 입력한 개행을 제거해 목록에서 탈출한다
-        if (remainderOnPrevLine.isBlank() && splitTail.isEmpty()) {
-            val newText = current.text.substring(0, lineStart) + afterNewline
+        if (!MarkdownParser.hasInlineContent(body) && !MarkdownParser.hasInlineContent(splitTail)) {
+            val newText = previous.text.substring(0, lineStart) + split.second.substring(nextLineBreak)
             return current.copy(
                 text = newText,
                 selection = TextRange(lineStart),
@@ -197,7 +197,6 @@ object MarkdownEditActions {
 
         val nextPrefix = listMatch.nextPrefix()
             ?: return closeMarkersOnNewline(previous, current)
-        val split = splitInlineAt(previous.text, newlineAt)
         val updatedTail = if (listMatch is ListPrefixMatch.Numbered && listMatch.number <= Long.MAX_VALUE - 2L) {
             renumberFollowingLines(split.second, startNumber = listMatch.number + 2L)
         } else {
@@ -371,7 +370,10 @@ object MarkdownEditActions {
         tail = movedOpens.toString() + tail
         // 코드 내부 공백은 원문이다. 다른 서식은 끝 공백을 닫는 마커 밖으로 옮긴다.
         val trimmed = if (closers.startsWith('`')) before else before.trimEnd(' ', '\t')
-        return (trimmed + closers + before.substring(trimmed.length)) to tail
+        val head = StringBuilder(trimmed)
+        appendMarkdownBoundary(head, closers)
+        head.append(before.substring(trimmed.length))
+        return head.toString() to tail
     }
 
     private const val MARK_CLOSE = "</mark>"
@@ -398,19 +400,15 @@ object MarkdownEditActions {
         )
     }
 
-    /** 굵게(`**`) 토글. 기울임과 조합되면 `***...***` 형태가 됨 */
+    /** 굵게 토글. 선택 편집은 기울임과 독립적으로 처리한다. */
     fun toggleBold(value: TextFieldValue): TextFieldValue =
-        toggleAsterisk(value, count = 2, style = MarkdownStyle.BOLD)
+        if (value.selection.collapsed) deactivateOrInsert(value, "**", "**", MarkdownStyle.BOLD)
+        else editSelectedMarkdownStyle(value, InlineTokenKind.BOLD, "**", "**")
 
-    /**
-     * 기울임 토글.
-     *
-     * 이미 있는 `*...*`도 그대로 해제하지만, 새로 넣을 때는 `_`를 쓴다.
-     * 굵게 안에 별표 기울임을 넣으면 `**` + `*`가 `***`(굵게+기울임)와 구분되지 않아
-     * 기울임을 끌 때 굵게까지 함께 사라진다. `_`는 별표와 섞이지 않는다
-     */
+    /** 기울임 토글. 굵게와 결합할 때 표준 **_..._** 순서로 저장한다. */
     fun toggleItalic(value: TextFieldValue): TextFieldValue =
-        toggleAsterisk(value, count = 1, style = MarkdownStyle.ITALIC, insertMarker = "_")
+        if (value.selection.collapsed) deactivateOrInsert(value, "_", "_", MarkdownStyle.ITALIC)
+        else editSelectedMarkdownStyle(value, InlineTokenKind.ITALIC_UNDERSCORE, "_", "_")
 
     /** 밑줄(`<u></u>`) 토글 */
     fun toggleUnderline(value: TextFieldValue): TextFieldValue =
@@ -432,9 +430,22 @@ object MarkdownEditActions {
 
     /** 커서 위치(선택 영역이 있으면 그 자리)에 [text]를 넣고 커서를 끝으로 옮긴다 */
     fun insertText(value: TextFieldValue, text: String): TextFieldValue {
+        val normalized = normalizeEditorInput(text)
+        if ('\n' in normalized) {
+            var result = value
+            normalized.split('\n').forEachIndexed { index, line ->
+                if (index > 0) {
+                    val at = result.selection.min
+                    val current = result.copy(text = result.text.replaceRange(at, at, "\n"), selection = TextRange(at + 1))
+                    result = closeMarkersOnNewline(result, current)
+                }
+                result = insertText(result, line)
+            }
+            return result
+        }
         val start = value.selection.min
-        val newText = value.text.replaceRange(start, value.selection.max, text)
-        return value.copy(text = newText, selection = TextRange(start + text.length))
+        val newText = value.text.replaceRange(start, value.selection.max, normalized)
+        return value.copy(text = newText, selection = TextRange(start + normalized.length))
     }
 
     /** 글머리 기호(`- `) 토글 */
@@ -503,39 +514,6 @@ object MarkdownEditActions {
         return newLineStart
     }
 
-    /**
-     * 별표 마커 토글. 굵게/기울임은 같은 문자를 공유하므로 양끝 별표 개수로 상태를 판단:
-     * 1개=기울임, 2개=굵게, 3개=굵게+기울임
-     */
-    private fun toggleAsterisk(
-        value: TextFieldValue,
-        count: Int,
-        style: MarkdownStyle,
-        /** 선택 없이 새로 넣을 때 쓸 마커. 기본은 별표와 동일 */
-        insertMarker: String = "*".repeat(count),
-    ): TextFieldValue {
-        val marker = "*".repeat(count)
-        if (!value.selection.collapsed && value.text.substring(value.selection.min, value.selection.max).isBlank()) return value
-        val (start, end) = value.trimmedSelection()
-            ?: return deactivateOrInsert(value, insertMarker, insertMarker, style)
-
-        val selected = value.text.substring(start, end)
-        val edgeMarks = minOf(
-            selected.takeWhile { it == '*' }.length,
-            selected.takeLastWhile { it == '*' }.length,
-            3,
-        ).coerceAtMost((selected.length - 1) / 2)
-        val isActive = if (count == 2) edgeMarks >= 2 else edgeMarks == 1 || edgeMarks == 3
-
-        return if (isActive) {
-            val inner = selected.substring(count, selected.length - count)
-            val newText = value.text.replaceRange(start, end, inner)
-            value.copy(text = newText, selection = TextRange(start, start + inner.length))
-        } else {
-            wrapRange(value, start, end, marker, marker)
-        }
-    }
-
     /** 열림/닫힘 마커가 다른 스타일(밑줄, 취소선) 토글 */
     private fun toggleWrap(
         value: TextFieldValue,
@@ -546,16 +524,6 @@ object MarkdownEditActions {
         if (value.selection.collapsed) return deactivateOrInsert(value, open, close, style)
         val kind = if (style == MarkdownStyle.UNDERLINE) InlineTokenKind.UNDERLINE else InlineTokenKind.STRIKETHROUGH
         return editSelectedMarkdownStyle(value, kind, open, close)
-    }
-
-    /** 선택 영역에서 양끝 공백을 제외한 범위. 유효한 선택이 없으면 null */
-    private fun TextFieldValue.trimmedSelection(): Pair<Int, Int>? {
-        if (selection.collapsed) return null
-        var start = selection.min
-        var end = selection.max
-        while (start < end && text[start].isWhitespace()) start++
-        while (end > start && text[end - 1].isWhitespace()) end--
-        return if (start == end) null else start to end
     }
 
     /**
@@ -599,17 +567,4 @@ object MarkdownEditActions {
         return value.copy(text = newText, selection = TextRange(at + open.length))
     }
 
-    private fun wrapRange(
-        value: TextFieldValue,
-        start: Int,
-        end: Int,
-        open: String,
-        close: String,
-    ): TextFieldValue {
-        val newText = value.text.replaceRange(end, end, close).replaceRange(start, start, open)
-        return value.copy(
-            text = newText,
-            selection = TextRange(start, end + open.length + close.length),
-        )
-    }
 }

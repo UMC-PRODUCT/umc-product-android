@@ -3,7 +3,7 @@ package com.umc.presentation.notice.write
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
-/** 밑줄·취소선·형광펜 선택 편집. 원문 조상 서식을 유지하며 선택한 부분의 래핑만 바꾼다. */
+/** 인라인 서식 선택 편집. 원문 조상 서식을 유지하며 선택한 부분의 래핑만 바꾼다. */
 internal fun editSelectedMarkdownStyle(
     value: TextFieldValue,
     kind: InlineTokenKind,
@@ -25,11 +25,20 @@ internal fun editSelectedMarkdownStyle(
     val lineStart = raw.lastIndexOf('\n', start - 1) + 1
     val lineEnd = raw.indexOf('\n', end).let { if (it < 0) raw.length else it }
     val runs = mutableListOf<InlineEditRun>()
+    val convertedItalics = mutableSetOf<Int>()
 
     fun leaf(from: Int, until: Int, wrappers: List<InlineEditWrapper>, editable: Boolean = true) {
         val cuts = listOf(from, start.coerceIn(from, until), end.coerceIn(from, until), until).distinct().sorted()
         cuts.zipWithNext().forEach { (a, b) ->
-            if (a < b) runs += InlineEditRun(raw.substring(a, b), wrappers, a >= start && b <= end, editable)
+            if (a < b) {
+                val text = if (editable && wrappers.any { it.identity in convertedItalics }) buildString {
+                    for (index in a until b) {
+                        if (raw[index] == '_' && !isMarkdownEscaped(raw, index)) append('\\')
+                        append(raw[index])
+                    }
+                } else raw.substring(a, b)
+                runs += InlineEditRun(text, wrappers, a >= start && b <= end, editable)
+            }
         }
     }
 
@@ -40,11 +49,18 @@ internal fun editSelectedMarkdownStyle(
             if (token.kind == InlineTokenKind.CODE || token.kind.isEmptyPair) {
                 leaf(token.start, token.end, wrappers, editable = false)
             } else {
-                val wrapper = InlineEditWrapper(
+                val editsEmphasis = kind == InlineTokenKind.BOLD || kind == InlineTokenKind.ITALIC_UNDERSCORE
+                val affected = editsEmphasis && token.start < end && token.end > start
+                val mixed = token.kind == InlineTokenKind.BOLD_ITALIC_MIXED || token.kind == InlineTokenKind.BOLD_ITALIC_TRIPLE
+                val emphasis = if (affected && (mixed || token.kind == InlineTokenKind.ITALIC_ASTERISK)) {
+                    if (token.kind != InlineTokenKind.BOLD_ITALIC_MIXED) convertedItalics += token.start
+                    val italic = InlineEditWrapper(InlineTokenKind.ITALIC_UNDERSCORE, "_", "_", null, token.start)
+                    if (mixed) listOf(InlineEditWrapper(InlineTokenKind.BOLD, "**", "**", null, token.start), italic) else listOf(italic)
+                } else listOf(InlineEditWrapper(
                     token.kind, raw.substring(token.start, token.innerStart),
                     raw.substring(token.innerEnd, token.end), token.argument, token.start,
-                )
-                collect(token.innerStart, token.innerEnd, token.children, wrappers + wrapper)
+                ))
+                collect(token.innerStart, token.innerEnd, token.children, wrappers + emphasis)
             }
             cursor = token.end
         }
@@ -54,7 +70,7 @@ internal fun editSelectedMarkdownStyle(
     var at = lineStart
     while (at <= lineEnd) {
         val until = raw.indexOf('\n', at).let { if (it < 0 || it > lineEnd) lineEnd else it }
-        val prefix = inlineEditBlockPrefix(raw.substring(at, until))
+        val prefix = markdownBlockPrefix(raw.substring(at, until))
         leaf(at, at + prefix.length, emptyList(), editable = false)
         collect(at + prefix.length, until, MarkdownParser.parseInline(raw, at + prefix.length, until), emptyList())
         if (until == lineEnd) break
@@ -118,6 +134,18 @@ internal fun editSelectedMarkdownStyle(
         }
     }
     active.asReversed().forEach { marker(it.close) }
+    var outputLineStart = lineStart
+    val editedLines = output.substring(lineStart).split('\n')
+    raw.substring(lineStart, lineEnd).split('\n').zip(editedLines).forEach { (original, edited) ->
+        val escapeAt = newMarkdownBlockEscapeAt(original, edited)
+        if (escapeAt != null) {
+            val position = outputLineStart + escapeAt
+            output.insert(position, '\\')
+            selectedStart = selectedStart?.let { it + if (position <= it) 1 else 0 }
+            selectedEnd = selectedEnd?.let { it + if (position < it) 1 else 0 }
+        }
+        outputLineStart += edited.length + 1 + if (escapeAt == null) 0 else 1
+    }
     output.append(raw, lineEnd, raw.length)
     val newStart = selectedStart ?: return value
     val newEnd = selectedEnd ?: newStart
@@ -152,13 +180,6 @@ private val InlineTokenKind.wrapOrder: Int
         InlineTokenKind.HIGHLIGHT -> 1
         InlineTokenKind.STRIKETHROUGH -> 2
         InlineTokenKind.UNDERLINE -> 3
+        InlineTokenKind.ITALIC_ASTERISK, InlineTokenKind.ITALIC_UNDERSCORE -> 5
         else -> 4
     }
-
-private fun inlineEditBlockPrefix(line: String): String = MarkdownBlock.at(line)?.prefix
-    ?: when {
-        line.startsWith("– ") -> "– "
-        else -> INLINE_EDIT_NUMBER_PREFIX.find(line)?.value.orEmpty()
-    }
-
-private val INLINE_EDIT_NUMBER_PREFIX = Regex("""^\d+\. """)

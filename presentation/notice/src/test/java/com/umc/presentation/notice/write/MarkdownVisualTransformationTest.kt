@@ -395,4 +395,28 @@ class MarkdownVisualTransformationTest {
         assertEquals(mixedEditorUnclosed, mixedEditorText.text)
         assertTrue("파싱이 지연됨: ${elapsedMillis}ms", elapsedMillis < 1_000L)
     }
+    @Test
+    fun `앞선 식별자 마커는 URL 경로에서 닫히지 않고 편집에서도 URL 문자를 보존한다`() {
+        val raw = "문의(@umc_official) 신청: https://umc.dev/apply_form"
+        val read = readOnlyParser().parse(raw).transformed.text
+        val edit = MarkdownVisualTransformation(Color.Unspecified, Color.Unspecified).parse(raw).transformed.text
+        assertEquals(raw, read.text)
+        assertEquals(raw, edit.text)
+        assertEquals("https://umc.dev/apply_form", (read.getLinkAnnotations(0, read.length).single().item as LinkAnnotation.Clickable).tag)
+        assertFalse(read.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
+        val bare = "https://a.dev/a__b_c"
+        assertEquals(bare, MarkdownVisualTransformation(Color.Unspecified, Color.Unspecified).parse(bare).transformed.text.text)
+    }
+
+    @Test
+    fun `URL 전체를 감싼 정상 강조는 경로 마커와 구분한다`() {
+        listOf("_https://a.dev/a_b_c_" to "https://a.dev/a_b_c",
+            "**https://a.dev/a__b**" to "https://a.dev/a__b").forEach { (raw, expected) ->
+            val read = readOnlyParser().parse(raw).transformed.text
+            assertEquals(raw, expected, read.text)
+            assertEquals(expected, (read.getLinkAnnotations(0, read.length).single().item as LinkAnnotation.Clickable).tag)
+            assertEquals(raw, MarkdownEditActions.sanitizeForSubmit(raw))
+        }
+    }
+
 }

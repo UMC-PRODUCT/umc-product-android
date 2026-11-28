@@ -157,6 +157,32 @@ class NoticeWriteSubmissionTest {
         assertEquals("<u> 본문 </u>", MarkdownEditActions.sanitizeForSubmit("<u><mark></mark> 본문 <mark></mark></u>"))
     }
 
+    @Test
+    fun `저장 정리는 URL의 빈 마커 모양 문자를 보존하고 새 취소선 생성을 막는다`() {
+        val url = "https://a.dev/a__b"
+        assertEquals(url, MarkdownEditActions.sanitizeForSubmit(url))
+        assertEquals("", MarkdownEditActions.sanitizeForSubmit("__"))
+        listOf("~<u></u>~x~~", "~</u>~x~~").forEach { raw ->
+            val saved = MarkdownEditActions.sanitizeForSubmit(raw)
+            assertEquals(raw, "~\\~x~~", saved)
+            assertEquals("~~x~~", MarkdownParser.plainText(saved))
+            assertEquals(saved, MarkdownEditActions.sanitizeForSubmit(saved))
+        }
+        assertEquals("~~x~~", MarkdownEditActions.sanitizeForSubmit("~~x~~"))
+    }
+
+    @Test
+    fun `빈 태그 양옆의 기존 서식과 리터럴 마커는 서로 합쳐지지 않는다`() {
+        listOf("_a_<u></u>_", "*a*<u></u>*", "*<u></u>**a**", "**<u></u>*a*").forEach { raw ->
+            val saved = MarkdownEditActions.sanitizeForSubmit(raw)
+            val before = MarkdownVisualTransformation(Color.Unspecified, Color.Unspecified).parse(raw).transformed.text
+            val after = MarkdownVisualTransformation(Color.Unspecified, Color.Unspecified, isReadOnly = true).parse(saved).transformed.text
+            assertEquals(raw, before.text, after.text)
+            assertEquals(raw, bodyStyles(before), bodyStyles(after))
+            assertEquals(saved, MarkdownEditActions.sanitizeForSubmit(saved))
+        }
+    }
+
     private fun bodyStyles(text: AnnotatedString) = text.text.indices.filter { !text.text[it].isWhitespace() }.map { index ->
         val style = text.spanStyles.filter { index >= it.start && index < it.end }
             .fold(SpanStyle()) { result, span -> result.merge(span.item) }

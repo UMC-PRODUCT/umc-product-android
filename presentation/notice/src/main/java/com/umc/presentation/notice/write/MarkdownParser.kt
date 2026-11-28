@@ -7,7 +7,7 @@ internal object MarkdownParser {
         start: Int = 0,
         end: Int = raw.length,
         includeEmptyPairs: Boolean = true,
-        detectPlainUrls: Boolean = false,
+        detectPlainUrls: Boolean = true,
         insideLink: Boolean = false,
     ): List<InlineToken> {
         val firstBreak = raw.indexOf('\n', start)
@@ -65,9 +65,13 @@ internal object MarkdownParser {
 
     /** 실제 블록 접두어만 제외한다. 코드나 이스케이프로 쓴 목록 모양 리터럴은 본문이다. */
     fun hasMeaningfulBody(sanitized: String): Boolean = preprocessForReadOnly(sanitized).lineSequence().any { line ->
-        val body = line.substring(blockPrefix(line).length)
-        plainRegion(body, 0, body.length, parseInline(body, includeEmptyPairs = false)).isNotBlank()
+        val body = line.substring(markdownBlockPrefix(line).length)
+        hasInlineContent(body)
     }
+
+    /** 블록으로 재해석하지 않고 인라인 본문이 실제 표시 문자를 가지는지 검사한다. */
+    fun hasInlineContent(raw: String): Boolean =
+        plainRegion(raw, 0, raw.length, parseInline(raw, includeEmptyPairs = false)).isNotBlank()
 
     private fun plainRegion(raw: String, start: Int, end: Int, tokens: List<InlineToken>): String = buildString {
         var cursor = start
@@ -86,11 +90,8 @@ internal object MarkdownParser {
     /** 코드·URL·이스케이프를 보존하고 에디터가 숨긴 빈 서식과 고아 태그만 저장에서 걷어낸다. */
     fun removeEditorArtifacts(raw: String): String = raw.split('\n').joinToString("\n") { line ->
         val cleaned = cleanRegion(line, 0, line.length, parseInline(line))
-        // 숨긴 태그 제거로 줄 첫머리의 일반 문장이 새 블록이 되는 것을 막는다.
-        if (blockPrefix(line).isEmpty() && blockPrefix(cleaned).isNotEmpty()) {
-            val number = NUMBER_BLOCK_PREFIX.find(cleaned)
-            if (number == null) "\\$cleaned" else cleaned.replaceRange(number.value.length - 2, number.value.length - 1, "\\.")
-        } else cleaned
+        val escapeAt = newMarkdownBlockEscapeAt(line, cleaned)
+        if (escapeAt == null) cleaned else cleaned.replaceRange(escapeAt, escapeAt, "\\")
     }
 
     private fun cleanRegion(raw: String, start: Int, end: Int, tokens: List<InlineToken>): String {
@@ -99,7 +100,7 @@ internal object MarkdownParser {
         var removed = false
         for (token in tokens) {
             val plain = removeOrphanTags(raw, cursor, token.start)
-            output.append(plain)
+            if (removed) output.replace(0, output.length, joinCleanBoundary(output.toString(), plain)) else output.append(plain)
             removed = removed || raw.substring(cursor, token.start) != plain
             val part = when {
                 token.kind == InlineTokenKind.CODE -> raw.substring(token.start, token.end)
@@ -115,7 +116,8 @@ internal object MarkdownParser {
             removed = part.isBlank()
             cursor = token.end
         }
-        return output.append(removeOrphanTags(raw, cursor, end)).toString()
+        val tail = removeOrphanTags(raw, cursor, end)
+        return if (removed) joinCleanBoundary(output.toString(), tail) else output.append(tail).toString()
     }
 
     private fun wrapCleanToken(raw: String, token: InlineToken, inner: String): String = buildString {
@@ -155,6 +157,27 @@ internal object MarkdownParser {
                 return distinguish(left, before) + distinguish(right, after)
             }
         }
+        fun escapeRun(text: String, from: Int, end: Int): String = buildString {
+            text.forEachIndexed { index, char ->
+                if (index in from until end && !isMarkdownEscaped(text, index)) append('\\')
+                append(char)
+            }
+        }
+        // 이미 존재하던 토큰 옆의 리터럴 마커는 그 토큰의 닫힘/열림과 합쳐지지 않게 한다.
+        if (before?.kind?.closingMarker != null && after == null && right.firstOrNull() == left.lastOrNull()) {
+            return left + escapeRun(right, 0, right.takeWhile { it == right.first() }.length)
+        }
+        if (after?.kind?.closingMarker != null && before == null && left.lastOrNull() == right.firstOrNull()) {
+            val from = left.length - left.takeLastWhile { it == left.last() }.length
+            return escapeRun(left, from, left.length) + right
+        }
+        val joined = left + right
+        val created = parseInline(joined).firstOrNull { it.start < left.length && it.end > left.length }
+        if (created != null) {
+            // 제거 경계에서 리터럴이 새 토큰이 된 경우에만 여는 마커를 보호한다.
+            val at = if (before != null || created.innerStart > left.length) left.length else created.start
+            return joined.replaceRange(at, at, "\\")
+        }
         val escape = if (after != null && isMarkdownEscaped(left, left.length)) "\\" else ""
         return left + escape + right
     }
@@ -171,21 +194,21 @@ internal object MarkdownParser {
         }
     }
 
-    private fun blockPrefix(line: String): String = MarkdownBlock.at(line)?.prefix
-        ?: if (line.startsWith("– ")) "– " else NUMBER_BLOCK_PREFIX.find(line)?.value.orEmpty()
-
-    private val NUMBER_BLOCK_PREFIX = Regex("""^\d+\. """)
-
-    private fun removeOrphanTags(raw: String, start: Int, end: Int): String = buildString {
+    private fun removeOrphanTags(raw: String, start: Int, end: Int): String {
+        var output = ""
         var cursor = start
+        var removed = false
         MARKDOWN_TAG_MARKER.findAll(raw.substring(start, end)).forEach { match ->
             val at = start + match.range.first
             if (!isMarkdownEscaped(raw, at)) {
-                append(raw, cursor, at)
+                val plain = raw.substring(cursor, at)
+                output = if (removed) joinCleanBoundary(output, plain) else output + plain
                 cursor = start + match.range.last + 1
+                removed = true
             }
         }
-        append(raw, cursor, end)
+        val tail = raw.substring(cursor, end)
+        return if (removed) joinCleanBoundary(output, tail) else output + tail
     }
 
     /** 편집 모드에서 숨겨지는 escape인지 판별한다. 링크 URL의 escape는 화면에 남는다. */
@@ -202,7 +225,7 @@ internal object MarkdownParser {
     private fun findEarliestToken(
         region: String,
         from: Int,
-        detectPlainUrls: Boolean = false,
+        detectPlainUrls: Boolean = true,
         includeEmptyPairs: Boolean = true,
         failedTokens: MutableSet<Long> = HashSet(),
     ): InlineToken? {
@@ -215,7 +238,10 @@ internal object MarkdownParser {
             if (!includeEmptyPairs && kind.isEmptyPair) return@forEachIndexed
             var token = kind.findToken(region, from, failedTokens) ?: return@forEachIndexed
             while (isInvalidMixedWhitespace(token, region) ||
-                plainUrls.any { token.start > it.first && token.start <= it.last }
+                plainUrls.any { url ->
+                    token.start in url || (token.kind != InlineTokenKind.CODE && token.kind != InlineTokenKind.LINK &&
+                        token.innerEnd in url && token.end <= url.last)
+                }
             ) {
                 token = kind.findToken(region, token.start + 1, failedTokens) ?: return@forEachIndexed
             }
@@ -304,7 +330,7 @@ internal enum class InlineTokenKind(
         val innerStart = at + open.length
         if (innerStart >= text.length || text[innerStart].isWhitespace()) return fail()
         if (open.startsWith('*')) {
-            if (at > 0 && text[at - 1] == '*') return fail()
+            if (at > 0 && text[at - 1] == '*' && !isMarkdownEscaped(text, at - 1)) return fail()
             if (text.getOrNull(innerStart) == '*') {
                 // `***가* 나**`처럼 굵게 시작 직후 별표 기울임이 바로 열릴 때만 허용한다.
                 val nestedItalicStart = this == BOLD &&
@@ -312,13 +338,21 @@ internal enum class InlineTokenKind(
                 if (!nestedItalicStart) return fail()
             }
         }
-        if (this == ITALIC_UNDERSCORE && (text.getOrNull(at - 1) == '_' || text.getOrNull(innerStart) == '_')) return fail()
+        if (this == ITALIC_UNDERSCORE && ((text.getOrNull(at - 1) == '_' && !isMarkdownEscaped(text, at - 1)) || text.getOrNull(innerStart) == '_')) return fail()
 
         var cursor = innerStart
         while (cursor < text.length) {
             if (text[cursor] == '\n') return fail()
             if (text[cursor] == '\\' && cursor + 1 < text.length) {
                 cursor += 2
+                continue
+            }
+            val url = PLAIN_URL_REGEX.matchAt(text, cursor)
+            if (url != null) {
+                val urlEnd = cursor + trimTrailingUrlPunctuation(url.value).length
+                cursor = if (urlEnd >= cursor + close.length && text.substring(0, urlEnd).endsWith(close)) {
+                    urlEnd - close.length
+                } else url.range.last + 1
                 continue
             }
             val isOwnClose = when {
@@ -337,6 +371,9 @@ internal enum class InlineTokenKind(
                 else -> text.startsWith(close, cursor)
             }
             if (isOwnClose) {
+                // 양끝에서 같은 마커 묶음의 첫 문자를 escape한 리터럴을 부분 서식으로 읽지 않는다.
+                val escapedPrefix = at > 0 && text[at - 1] == open.first() && isMarkdownEscaped(text, at - 1)
+                if (escapedPrefix && text[cursor - 1] == open.first() && isMarkdownEscaped(text, cursor - 1)) return fail()
                 if (!text[cursor - 1].isWhitespace()) {
                     return InlineToken(at, cursor + close.length, open.length, close.length, this)
                 }

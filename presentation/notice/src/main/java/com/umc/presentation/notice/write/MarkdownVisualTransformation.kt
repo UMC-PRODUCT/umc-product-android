@@ -180,7 +180,7 @@ class MarkdownVisualTransformation(
         links: MutableList<LinkRange>,
         tokens: List<InlineToken> = MarkdownParser.parseInline(
             raw, regionStart, regionEnd, includeEmptyPairs = !isReadOnly,
-            detectPlainUrls = isReadOnly, insideLink = insideLink,
+            detectPlainUrls = true, insideLink = insideLink,
         ),
     ) {
         var searchFrom = regionStart

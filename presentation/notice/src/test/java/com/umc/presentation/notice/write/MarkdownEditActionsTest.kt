@@ -128,6 +128,100 @@ class MarkdownEditActionsTest {
         assertTrue(reversed.selection.start > reversed.selection.end)
     }
 
+    @Test
+    fun `굵게와 기울임은 표시 선택에서 독립적으로 해제하고 표준 순서로 결합한다`() {
+        assertEquals("word", MarkdownEditActions.toggleBold(displaySelection("**word**", 0, 4)).text)
+        listOf("_word_", "*word*").forEach { raw ->
+            assertEquals("word", MarkdownEditActions.toggleItalic(displaySelection(raw, 0, 4)).text)
+            assertEquals("**_word_**", MarkdownEditActions.toggleBold(displaySelection(raw, 0, 4)).text)
+        }
+        listOf("**_word_**", "***word***").forEach { raw ->
+            assertEquals("_word_", MarkdownEditActions.toggleBold(displaySelection(raw, 0, 4)).text)
+            assertEquals("**word**", MarkdownEditActions.toggleItalic(displaySelection(raw, 0, 4)).text)
+        }
+        assertEquals("**_word_**", MarkdownEditActions.toggleItalic(displaySelection("**word**", 0, 4)).text)
+        assertEquals("**앞** 가 **뒤**", MarkdownEditActions.toggleBold(displaySelection("**앞 가 뒤**", 2, 3)).text)
+        assertEquals("_앞_ 가 _뒤_", MarkdownEditActions.toggleItalic(displaySelection("_앞 가 뒤_", 2, 3)).text)
+    }
+
+    @Test
+    fun `강조 선택 편집은 코드와 기울임 안의 리터럴 밑줄을 보존한다`() {
+        val code = displaySelection("`**word**`", 2, 6)
+        assertEquals(code, MarkdownEditActions.toggleBold(code))
+        assertEquals(code, MarkdownEditActions.toggleItalic(code))
+        val literal = MarkdownEditActions.toggleBold(displaySelection("*a_b*", 0, 3))
+        assertEquals("**_a\\_b_**", literal.text)
+        assertEquals("a_b", editorText(literal.text))
+        val reversed = MarkdownEditActions.toggleBold(displaySelection("**앞 가 뒤**", 3, 2))
+        assertEquals("**앞** 가 **뒤**", reversed.text)
+        assertTrue(reversed.selection.start > reversed.selection.end)
+    }
+
+    @Test
+    fun `인라인 해제로 새로 생긴 블록 접두어만 escape하고 선택 범위를 맞춘다`() {
+        listOf("- item" to "\\- item", "# title" to "\\# title", "> quote" to "\\> quote",
+            "1. item" to "1\\. item", "– item" to "\\– item").forEach { (body, expected) ->
+            val result = MarkdownEditActions.toggleUnderline(displaySelection("<u>$body</u>", 0, body.length))
+            assertEquals(expected, result.text)
+            assertEquals(body, editorText(result.text))
+            assertEquals(expected.length, result.selection.max)
+        }
+        val raw = "<u>- first</u>\n<u>> last</u>"
+        val result = MarkdownEditActions.toggleUnderline(displaySelection(raw, 0, editorText(raw).length))
+        assertEquals("\\- first\n\\> last", result.text)
+        assertEquals(editorText(raw), editorText(result.text))
+        assertEquals("- item", MarkdownEditActions.toggleUnderline(displaySelection("- <u>item</u>", 2, 6)).text)
+    }
+
+    @Test
+    fun `리터럴 기호와 URL은 Enter로 닫는 마커를 추가하지 않는다`() {
+        listOf("2 * 3", "2*3", "user_name", "@umc_official", "https://forms.gle/abc_def",
+            "https://a.dev/a__b", "user\\_name").forEach { raw ->
+            val before = TextFieldValue(raw, TextRange(raw.length))
+            val current = TextFieldValue(raw + "\n", TextRange(raw.length + 1))
+            assertEquals(raw, current, MarkdownEditActions.processContentChange(before, current))
+        }
+        listOf("**word" to "**word**\n", "_word" to "_word_\n", "`https://a.dev`**word" to "`https://a.dev`**word**\n").forEach { (raw, expected) ->
+            val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(raw.length)),
+                TextFieldValue(raw + "\n", TextRange(raw.length + 1)))
+            assertEquals(raw, expected, result.text)
+        }
+    }
+
+    @Test
+    fun `Enter로 닫는 서식은 직전 리터럴 백슬래시를 보존한다`() {
+        val raw = "**a\\ b**"
+        val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(4)),
+            TextFieldValue(raw.replaceRange(4, 4, "\n"), TextRange(5)))
+        assertEquals("**a\\\\**\n b", result.text)
+        assertEquals("a\\\n b", editorText(result.text))
+        assertTrue(MarkdownStyle.BOLD in MarkdownScanner.activeStyles(result.copy(selection = TextRange(3))))
+    }
+
+    @Test
+    fun `빈 서식뿐인 목록에서 Enter는 탈출하고 뒤에 본문이 있으면 이어간다`() {
+        listOf("- <u></u>" to 5, "– <u></u>" to 5, "1. <u></u>" to 6, "- ****" to 4,
+            "- <mark></mark>" to 8).forEach { (raw, at) ->
+            val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(at)),
+                TextFieldValue(raw.replaceRange(at, at, "\n"), TextRange(at + 1)))
+            assertEquals(raw, "", result.text)
+            assertEquals(TextRange(0), result.selection)
+        }
+        val raw = "- <u>abc</u>"
+        val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(5)),
+            TextFieldValue(raw.replaceRange(5, 5, "\n"), TextRange(6)))
+        assertEquals("- \n- <u>abc</u>", result.text)
+    }
+
+    @Test
+    fun `여러 줄 AI 텍스트 삽입도 기존 Enter의 인라인 종료를 적용한다`() {
+        val result = MarkdownEditActions.insertText(TextFieldValue("**강조**", TextRange(4)), "요약1\r\n요약2")
+        assertEquals("**강조요약1**\n요약2", result.text)
+        assertEquals("강조요약1\n요약2", editorText(result.text))
+        assertEquals(TextRange(result.text.length), result.selection)
+        assertEquals("first\n\nlast", MarkdownEditActions.insertText(TextFieldValue(), "first\n\nlast").text)
+    }
+
     private fun editorText(raw: String): String = MarkdownVisualTransformation(
         androidx.compose.ui.graphics.Color.Unspecified, androidx.compose.ui.graphics.Color.Unspecified,
     ).parse(raw).transformed.text.text

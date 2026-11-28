@@ -169,3 +169,15 @@ internal fun appendMarkdownBoundary(output: StringBuilder, marker: String) {
     }
     output.append(marker)
 }
+
+/** 실제 줄 블록의 접두어. 목록 모양 리터럴의 escape 판정에도 같은 기준을 사용한다. */
+internal fun markdownBlockPrefix(line: String): String = MarkdownBlock.at(line)?.prefix
+    ?: if (line.startsWith("– ")) "– " else MARKDOWN_NUMBER_PREFIX.find(line)?.value.orEmpty()
+
+/** 일반 줄에서 새로 생긴 블록 접두어만 보호한다. 반환값은 백슬래시를 넣을 원문 위치다. */
+internal fun newMarkdownBlockEscapeAt(original: String, edited: String): Int? {
+    if (markdownBlockPrefix(original).isNotEmpty() || markdownBlockPrefix(edited).isEmpty()) return null
+    return MARKDOWN_NUMBER_PREFIX.find(edited)?.value?.let { it.length - 2 } ?: 0
+}
+
+private val MARKDOWN_NUMBER_PREFIX = Regex("""^\d+\. """)

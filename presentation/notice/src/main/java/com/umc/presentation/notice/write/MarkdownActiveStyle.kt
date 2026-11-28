@@ -117,6 +117,13 @@ object MarkdownScanner {
         val open = mutableListOf<OpenMarker>()
         val lineEnd = text.indexOf('\n', start).let { if (it < 0) text.length else it }
 
+        val tokens = MarkdownParser.parseInline(text, start, lineEnd)
+        val opaque = MarkdownParser.descendants(tokens)
+            .filter { it.kind == InlineTokenKind.CODE || it.kind == InlineTokenKind.LINK }.map { it.start until it.end }.toList()
+        val urls = PLAIN_URL_REGEX.findAll(text.substring(start, lineEnd))
+            .map { start + it.range.first..start + it.range.last }
+            .filter { url -> opaque.none { url.first in it } }.toList()
+
         fun scanUnfinished(from: Int, until: Int) {
             var i = from
 
@@ -135,6 +142,11 @@ object MarkdownScanner {
                     continue
                 }
 
+                val url = urls.firstOrNull { i in it }
+                if (url != null) {
+                    i = minOf(url.last + 1, until)
+                    continue
+                }
                 val markOpen = MARK_OPEN.matchAt(text, i)?.value?.takeIf { i + it.length <= until }
 
                 when {
@@ -166,7 +178,12 @@ object MarkdownScanner {
                             val (marker, styles) = symmetric
                             // 같은 마커가 이미 열려 있으면 이번 등장은 닫는 마커다
                             if (!open.removeLastMatching { it.marker == marker }) {
-                                open += OpenMarker(marker, marker, styles, i)
+                                val single = marker == "*" || marker == "_"
+                                val previous = text.getOrNull(i - 1)
+                                val nested = open.lastOrNull()?.let { it.start + it.marker.length == i } == true
+                                val literal = single && !nested && (text.getOrNull(i + 1)?.isWhitespace() == true ||
+                                    previous?.isLetterOrDigit() == true || previous == '_')
+                                if (!literal) open += OpenMarker(marker, marker, styles, i)
                             }
                             i += marker.length
                         }
@@ -202,7 +219,7 @@ object MarkdownScanner {
             }
             scanUnfinished(cursor, until)
         }
-        collect(start, end, MarkdownParser.parseInline(text, start, lineEnd))
+        collect(start, end, tokens)
         return open
     }
 
