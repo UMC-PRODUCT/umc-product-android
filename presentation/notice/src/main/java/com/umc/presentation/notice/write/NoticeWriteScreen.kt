@@ -834,10 +834,11 @@ private fun MarkdownMenu(
     val topBoundPx = statusBarTopPx + marginPx
     var maxMenuHeightPx by remember { mutableIntStateOf(Int.MAX_VALUE) }
 
-    // 첫 프레임부터 툴바 위 가용 높이를 반영해 짧은 창에서도 툴바·키보드를 덮지 않게 한다
+    // 높이 제한과 Popup 위치 계산이 서로 다른 앵커를 참조하지 않게 한다.
     Spacer(
         modifier = Modifier.onGloballyPositioned { coordinates ->
-            val anchorTop = coordinates.positionInWindow().y.roundToInt()
+            val anchor = coordinates.parentLayoutCoordinates ?: coordinates
+            val anchorTop = anchor.positionInWindow().y.roundToInt()
             val available = (anchorTop - liftPx - topBoundPx).coerceAtLeast(minHeightPx)
             if (maxMenuHeightPx != available) {
                 maxMenuHeightPx = available
@@ -845,7 +846,7 @@ private fun MarkdownMenu(
         }
     )
 
-    val positionProvider = remember(marginPx, liftPx, minHeightPx, topBoundPx) {
+    val positionProvider = remember(marginPx, liftPx, topBoundPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -853,10 +854,6 @@ private fun MarkdownMenu(
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
-                val available = (anchorBounds.top - liftPx - topBoundPx).coerceAtLeast(minHeightPx)
-                if (maxMenuHeightPx != available) {
-                    maxMenuHeightPx = available
-                }
                 val maxX = (windowSize.width - popupContentSize.width - marginPx)
                     .coerceAtLeast(marginPx)
                 return IntOffset(
