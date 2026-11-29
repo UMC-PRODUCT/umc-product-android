@@ -3,7 +3,7 @@ package com.umc.component.fcm
 import java.net.URI
 import java.net.URLDecoder
 
-/** 네비게이션 그래프에 등록된 스레드/명함 주소만 앱 내부 목적지로 허용한다. */
+/** 네비게이션 그래프에 등록된 공지/스레드/명함 주소만 앱 내부 목적지로 허용한다. */
 fun isSupportedAppLink(value: String): Boolean = runCatching {
     val uri = URI(value)
     val query = uri.rawQuery.orEmpty().split('&').mapNotNull { pair ->
@@ -13,6 +13,8 @@ fun isSupportedAppLink(value: String): Boolean = runCatching {
     }.toMap()
     fun validId(value: String?): Boolean = value?.matches(Regex("[1-9][0-9]*")) == true
     when {
+        uri.scheme == "umc" && uri.rawAuthority == "notice" ->
+            NoticeNotification.fromLink(value) != null
         uri.scheme == "umc" && uri.rawAuthority == "thread" ->
             (uri.path.isNullOrEmpty() && validId(query["threadId"])) ||
                 (uri.path.orEmpty().startsWith('/') && validId(uri.path.drop(1)))

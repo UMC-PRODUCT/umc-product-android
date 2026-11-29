@@ -1,7 +1,7 @@
 package com.umc.presentation
 
 import com.umc.component.fcm.NotificationEventHistory
-import com.umc.component.fcm.isSupportedAppLink
+import com.umc.component.fcm.resolveNotificationLink
 import com.umc.component.fcm.shouldOpenAppLinkInBrowser
 import com.umc.component.fcm.CommunityNotification
 import com.umc.component.fcm.FcmTokenSynchronizer
@@ -81,8 +81,10 @@ class MainActivity : ComponentActivity() {
         // 앱은 항상 스플래시(인증 판정)부터 시작하고, 홈에 도착한 뒤 원래 목적지로 이동한다.
         if (savedInstanceState != null) {
             PendingDeepLink.uri = savedInstanceState.getString("pendingDeepLink")?.let(android.net.Uri::parse)
+        } else {
+            // 복원 시 원래 실행 Intent를 다시 받으면 eventId 없는 공지 알림이 재소비될 수 있다.
+            acceptDeepLink(intent)
         }
-        acceptDeepLink(intent)
         // 자동 딥링크 처리는 막고 인증 상태에 맞춰 MainNavHost에서 소비한다.
         intent?.data = null
         // 상태바는 투명으로 두고 뒤에 비치는 Scaffold 배경색(UmcApp)이 화면별로 칠한다.
@@ -132,11 +134,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun acceptDeepLink(incoming: Intent?) {
+        // 최근 앱에서 다시 실행할 때 원래 알림 Intent를 새 알림으로 소비하지 않는다.
+        if (incoming == null || incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val payload = listOf("schemaVersion", "type", "threadId", "notificationEventId", "deepLink", "deeplink")
-            .associateWith { incoming?.getStringExtra(it).orEmpty() }
+            .associateWith { incoming.getStringExtra(it).orEmpty() }
             .filterValues { it.isNotEmpty() }
         val route = CommunityNotification.parse(payload)
-        val eventId = incoming?.getStringExtra("notificationEventId") ?: route?.eventId
+        val eventId = incoming.getStringExtra("notificationEventId")?.takeIf { it.isNotBlank() } ?: route?.eventId
         val preferences = getSharedPreferences("fcm_routes", MODE_PRIVATE)
         val encoded = preferences.getString("consumed_ordered", null)
         val legacy = preferences.getStringSet("consumed", emptySet()).orEmpty()
@@ -146,7 +150,8 @@ class MainActivity : ComponentActivity() {
                 .remove("consumed").apply()
         }
         if (eventId != null && eventId in seen) return
-        val link = (route?.uri() ?: incoming?.data)?.takeIf { isSupportedAppLink(it.toString()) } ?: return
+        val link = resolveNotificationLink(payload, route?.uri()?.toString(), incoming.data?.toString())
+            ?.let(android.net.Uri::parse) ?: return
         if (eventId != null) {
             preferences.edit().putString("consumed_ordered",
                 NotificationEventHistory.encode(NotificationEventHistory.record(seen, eventId))).apply()
@@ -154,7 +159,7 @@ class MainActivity : ComponentActivity() {
         PendingDeepLink.uri = link
         // 같은 Activity의 회전/복원에서 처리한 알림 payload를 다시 소비하지 않는다.
         listOf("schemaVersion", "type", "threadId", "notificationEventId", "deepLink", "deeplink")
-            .forEach { incoming?.removeExtra(it) }
+            .forEach { incoming.removeExtra(it) }
     }
 
 }

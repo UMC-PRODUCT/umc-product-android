@@ -14,6 +14,7 @@ import com.umc.domain.session.SessionExpiryBus
 import androidx.navigation.navDeepLink
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.umc.component.fcm.CommunityNotification
+import com.umc.component.fcm.NoticeNotification
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
@@ -129,8 +130,13 @@ fun MainNavHost(
         val currentThreadId = currentEntry
             ?.takeIf { it.destination.hasRoute<MainDestination.CommunityChatting>() }
             ?.toRoute<MainDestination.CommunityChatting>()?.threadId
+        val noticeTarget = NoticeNotification.fromLink(link.toString())
+        val currentNoticeId = currentEntry
+            ?.takeIf { it.destination.hasRoute<MainDestination.NoticeDetail>() }
+            ?.toRoute<MainDestination.NoticeDetail>()?.noticeId
         PendingDeepLink.consume()
         if (target != null && target.threadId == currentThreadId) return@LaunchedEffect
+        if (noticeTarget != null && noticeTarget.noticeId == currentNoticeId) return@LaunchedEffect
         runCatching { navHostController.navigate(link) }
             .onFailure { android.util.Log.w("DeepLink", "Unable to navigate to pending link", it) }
     }
@@ -353,7 +359,11 @@ fun MainNavHost(
         }
 
         //공지 상세
-        composable<MainDestination.NoticeDetail> { backStackEntry ->
+        composable<MainDestination.NoticeDetail>(
+            deepLinks = listOf(
+                navDeepLink { uriPattern = "umc://notice/{noticeId}" }
+            ),
+        ) { backStackEntry ->
             val destination = backStackEntry.toRoute<MainDestination.NoticeDetail>()
             NoticeDetailRoute(
                 noticeId = destination.noticeId,
