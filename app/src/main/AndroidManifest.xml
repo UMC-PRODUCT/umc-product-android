@@ -123,6 +123,14 @@
 
 
 
+            <!-- 공지 주소의 ID는 Activity에서 양수 Long 범위로 검증한다. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="umc" android:host="notice" android:pathPrefix="/" />
+            </intent-filter>
+
             <!-- Community thread: umc://thread?threadId=123 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
