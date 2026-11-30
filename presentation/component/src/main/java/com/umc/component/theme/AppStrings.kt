@@ -593,6 +593,7 @@ object AppStrings {
     const val NOTICE_STAFF_CHIP = "운영진 공지"
     const val NOTICE_CENTRAL_CHIP = "중앙운영사무국"
     const val NOTICE_VIEW_COUNT = "조회"
+    const val NOTICE_MUST_READ = "필독"
     const val NOTICE_SEARCH_RECENT = COMMON_RECENT_SEARCH_TITLE
     const val NOTICE_SEARCH_DELETE_ALL = COMMON_DELETE_ALL_ACTION
     const val ADMIN_NOTICE_CENTRAL = "중앙운영사무국 공지"

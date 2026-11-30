@@ -38,11 +38,13 @@ import com.umc.component.theme.grey500
 import com.umc.component.theme.grey600
 import com.umc.component.theme.grey950
 import com.umc.component.theme.red500
+import com.umc.component.theme.tagYellow50
+import com.umc.component.theme.yellow500
 import com.umc.component.theme.tagColors
 import com.umc.domain.model.notice.NoticeSummary
 import com.umc.domain.model.notice.NoticeTarget
 
-/** 공지 목록 카드. 공지 탭·검색 결과에서 공용으로 사용 */
+/** 공지 목록 카드. 공지 탭·운영진 공지 목록·검색 결과에서 공용으로 사용 */
 @Composable
 fun NoticeCard(
     notice: NoticeSummary,
@@ -59,7 +61,7 @@ fun NoticeCard(
             .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            NoticeTags(target = notice.targetInfo)
+            NoticeTags(target = notice.targetInfo, mustRead = notice.mustRead)
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -125,17 +127,27 @@ fun NoticeCard(
 
 /**
  * 공지 대상 정보에 따라 중앙/지부/학교/파트 태그 노출. 목록 카드·상세 화면 공용
+ * [mustRead]가 true이면 대상 태그 앞에 필독을 표시한다.
  *
  * 색은 역할 태그 체계를 따른다 (중앙 = 총괄·중앙 운영진 purple, 지부 = 지부장 brown, 학교 = 교내 역할 blue).
  * 파트 태그는 대상 파트가 하나면 그 파트 색, 여러 파트이거나 지난 기수 파트면 회색을 쓴다
  */
 @Composable
-fun NoticeTags(target: NoticeTarget) {
+fun NoticeTags(target: NoticeTarget, mustRead: Boolean = false) {
     // 중앙 여부는 오직 schoolId로 갈린다 (서버 스펙: schoolId 미입력이면 중앙, 입력이면 교내).
     // 기존 조건은 targetGisuId만 있어도 참이라 사실상 모든 공지에 [중앙]이 붙었다
     val isCentral = target.targetSchoolId == null
 
     Row(verticalAlignment = Alignment.CenterVertically) {
+        if (mustRead) {
+            NoticeTag(
+                text = AppStrings.NOTICE_MUST_READ,
+                backgroundColor = tagYellow50(),
+                textColor = yellow500(),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
         if (isCentral) {
             val colors = UserChallengerRole.CENTRAL_PRESIDENT.tagColors()
             NoticeTag(text = AppStrings.COMMON_CENTRAL, backgroundColor = colors.base, textColor = colors.strong)
@@ -209,6 +221,31 @@ internal fun NoticeCardPreview() {
             ),
             authorChallengerId = 1L,
             authorNickname = "중앙대 운영진",
+            authorName = "홍길동",
+        ),
+    )
+}
+
+/** 필독 + 안 읽음 + 알림에 태그가 가장 많이 붙는 조합([필독][중앙][지부][파트]) */
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeCardMustReadPreview() {
+    NoticeCard(
+        notice = NoticeSummary(
+            id = 2L,
+            title = "11기 데모데이 참가 신청 안내",
+            content = "데모데이 참가를 희망하는 팀은 기한 내에 신청서를 제출해주세요.",
+            shouldSendNotification = true,
+            mustRead = true,
+            viewCount = 120,
+            createdAt = "2024-02-01T00:00:00Z",
+            targetInfo = NoticeTarget(
+                targetGisuId = 1,
+                targetChapterId = 1,
+                targetParts = listOf(UserPart.ANDROID.serverValue, UserPart.IOS.serverValue),
+            ),
+            authorChallengerId = 1L,
+            authorNickname = "중앙운영사무국",
             authorName = "홍길동",
         ),
     )
