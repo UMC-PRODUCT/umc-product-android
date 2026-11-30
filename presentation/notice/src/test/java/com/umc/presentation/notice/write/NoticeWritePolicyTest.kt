@@ -69,7 +69,7 @@ class NoticeWritePolicyTest {
                 WriteCategoryType.SCHOOL_CORE to listOf(BoardChipType.SCHOOL),
                 WriteCategoryType.SCHOOL_PART_LEADER to listOf(BoardChipType.SCHOOL),
             ),
-            NoticeWriterRole.CENTRAL_CORE to mapOf(WriteCategoryType.GISU to allPart),
+            NoticeWriterRole.CENTRAL_CORE to mapOf(WriteCategoryType.GISU to listOf(BoardChipType.ALL, BoardChipType.CHAPTER, BoardChipType.SCHOOL, BoardChipType.PART)),
             NoticeWriterRole.CENTRAL_STAFF to mapOf(WriteCategoryType.GISU to allPart),
             NoticeWriterRole.CHAPTER_PRESIDENT to mapOf(WriteCategoryType.GISU to allPart),
             NoticeWriterRole.SCHOOL_CORE to WriteCategoryType.entries.associateWith { schoolCore },
@@ -83,7 +83,7 @@ class NoticeWritePolicyTest {
                         category == WriteCategoryType.SCHOOL_CORE) schoolCore
                     else expected.getValue(role)[category].orEmpty()
                     val hint = AppStrings.NOTICE_WRITE_GISU_CLASS_HINT.takeIf {
-                        role == NoticeWriterRole.SUPER_ADMIN && category == WriteCategoryType.GISU
+                        (role == NoticeWriterRole.SUPER_ADMIN || role == NoticeWriterRole.CENTRAL_CORE) && category == WriteCategoryType.GISU
                     }
                     assertEquals("$role/$category/$dual", chips to hint, createBoardChips(role, category, dual))
                 }

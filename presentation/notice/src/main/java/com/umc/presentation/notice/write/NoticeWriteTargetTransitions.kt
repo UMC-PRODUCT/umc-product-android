@@ -4,6 +4,8 @@ import com.umc.domain.model.enums.NoticeWriterRole
 import com.umc.domain.model.UserInfo
 import com.umc.domain.model.enums.BoardChipType
 import com.umc.domain.model.enums.UserChallengerRole
+import com.umc.domain.model.notice.NoticeChallengerWritePermission
+import com.umc.domain.model.notice.isCentralOperatingNoticeMember
 import com.umc.domain.model.notice.WriteCategory
 import com.umc.domain.model.notice.noticeRolesForGisu
 import com.umc.domain.model.notice.noticeWriterChapterName
@@ -29,14 +31,16 @@ internal fun resolveNoticeWriteSelection(
     knownGisus: List<GisuItem>,
     hasSelectedTargetGisu: Boolean,
     hasSelectedCategory: Boolean,
+    isCentralOperatingMember: Boolean = state.isCentralOperatingMember,
 ): NoticeWriteSelection {
-    val roleChanged = state.writerRole != writerRole
+    val roleChanged = state.writerRole != writerRole || state.isCentralOperatingMember != isCentralOperatingMember
     val authorityChanged = state.authorityGisuId != authorityGisuId
     val authorityWasKnown = state.isAuthorityGisuConfirmed
     val resetUserSelection = roleChanged || (authorityChanged && authorityWasKnown)
     val resetTargetGisu = resetUserSelection || (authorityChanged && !hasSelectedTargetGisu)
     val resetCategory = resetUserSelection || (authorityChanged && !hasSelectedCategory)
-    val allowedGisus = allowedNoticeTargetGisus(writerRole, knownGisus, authorityGisuId)
+    val allowedGisus = allowedNoticeTargetGisus(writerRole, knownGisus, authorityGisuId,
+        challengerPermission = NoticeChallengerWritePermission.of(writerRole, isCentralOperatingMember))
     val targetGisuId = state.targetGisuId.takeUnless { resetTargetGisu }
         ?.takeIf { id -> allowedGisus.any { it.gisuId == id } }
         ?: authorityGisuId
@@ -45,6 +49,7 @@ internal fun resolveNoticeWriteSelection(
     return NoticeWriteSelection(
         targetGisuId = noticeTargetGisuId(
             writerRole, state.selectedCategory?.type.takeUnless { resetCategory }, targetGisuId, authorityGisuId,
+            NoticeChallengerWritePermission.of(writerRole, isCentralOperatingMember),
         ),
         previousCategory = state.selectedCategory.takeUnless { resetCategory },
         roleChanged = roleChanged,
@@ -72,7 +77,7 @@ internal fun applyProfileTarget(
     // roles는 전 기수 이력이므로 대상 기수와 관계없이 활성 기수의 작성 권한을 사용한다.
     val role = userInfo.noticeWriterRole(activeId ?: 0L) ?: return NoticeWriteTargetTransition(
         state.copy(
-            writerRole = null, availableCategories = persistentListOf(), selectedCategory = null,
+            writerRole = null, isCentralOperatingMember = false, availableCategories = persistentListOf(), selectedCategory = null,
             boardChips = persistentListOf(), boardHint = null, targetGisuId = null,
             authorityGisuId = activeId?.toInt(), isAuthorityGisuConfirmed = serverActiveGisu != null,
             canWriteAsSchoolCore = false, writerSchoolId = null, writerSchoolName = null,
@@ -81,6 +86,7 @@ internal fun applyProfileTarget(
         ),
         resetUserSelection = true,
     )
+    val isCentralOperatingMember = userInfo.isCentralOperatingNoticeMember(activeId ?: 0L)
     val canWriteAsSchoolCore = userInfo.noticeRolesForGisu(activeId ?: 0L).any {
         it == UserChallengerRole.SCHOOL_PRESIDENT || it == UserChallengerRole.SCHOOL_VICE_PRESIDENT
     }
@@ -89,11 +95,12 @@ internal fun applyProfileTarget(
     }
     val gisus = mergeTargetGisus(listOfNotNull(authorityGisu), state.availableGisus)
     val selection = resolveNoticeWriteSelection(
-        state, role, authorityGisu?.gisuId, gisus, hasSelectedTargetGisu, hasSelectedCategory,
+        state, role, authorityGisu?.gisuId, gisus, hasSelectedTargetGisu, hasSelectedCategory, isCentralOperatingMember,
     )
     val schoolId = userInfo.noticeWriterSchoolId(activeId ?: 0L)
     val context = state.copy(
         writerRole = role,
+        isCentralOperatingMember = isCentralOperatingMember,
         canWriteAsSchoolCore = canWriteAsSchoolCore,
         authorityGisuId = activeId?.toInt(),
         isAuthorityGisuConfirmed = serverActiveGisu != null,
@@ -107,13 +114,14 @@ internal fun applyProfileTarget(
     val next = rebuildTarget(context, selection.targetGisuId, selection.previousCategory)
     // 프로필 반영에서만 역할·겸임 변경도 칩 구성 변경으로 취급한다.
     val categoryChanged = state.selectedCategory?.type != next.selectedCategory?.type ||
-        state.writerRole != next.writerRole || state.canWriteAsSchoolCore != next.canWriteAsSchoolCore
+        state.writerRole != next.writerRole || state.canWriteAsSchoolCore != next.canWriteAsSchoolCore ||
+        state.isCentralOperatingMember != next.isCentralOperatingMember
     val updated = applyTargetSelection(
         state, next,
         refreshBoard = categoryChanged,
         resetSelection = categoryChanged || state.targetGisuId != next.targetGisuId,
     )
-    // 권한 기수의 첫 확정에서 상위 선택을 보존해도 과거 기수 파트 선택은 발행할 수 없다.
+    // 권한 기수의 첫 확정에서도 현재 역할이 허용하지 않는 파트 선택은 제거한다.
     val authorityChanged = state.authorityGisuId != updated.authorityGisuId
     return NoticeWriteTargetTransition(
         if (authorityChanged && !updated.canSelectPart) updated.copy(selectedPart = null) else updated,
@@ -128,7 +136,7 @@ internal fun applyLoadedGisus(
 ): NoticeWriteTargetTransition {
     val mergedGisus = mergeTargetGisus(gisus, state.availableGisus)
     val allowed = state.writerRole?.let {
-        allowedNoticeTargetGisus(it, mergedGisus, state.authorityGisuId, state.selectedCategory?.type)
+        allowedNoticeTargetGisus(it, mergedGisus, state.authorityGisuId, state.selectedCategory?.type, state.challengerPermission)
     }.orEmpty()
     val targetId = state.targetGisuId?.takeIf { id -> allowed.any { it.gisuId == id } }
         ?: preferredGisuId?.toInt()?.takeIf { id -> allowed.any { it.gisuId == id } }
@@ -158,7 +166,7 @@ internal fun selectTargetCategory(state: NoticeWriteUiState, category: WriteCate
     if (state.writerRole == null || state.isTargetLocked || category !in state.availableCategories) {
         return NoticeWriteTargetTransition(state, accepted = false)
     }
-    val targetId = noticeTargetGisuId(state.writerRole, category.type, state.targetGisuId, state.authorityGisuId)
+    val targetId = noticeTargetGisuId(state.writerRole, category.type, state.targetGisuId, state.authorityGisuId, state.challengerPermission)
     // 명시적 카테고리 선택은 현재 목록을 재생성하지 않는다.
     val next = state.copy(selectedCategory = category, targetGisuId = targetId)
     return NoticeWriteTargetTransition(applyTargetSelection(state, next, refreshBoard = true, resetSelection = true))
@@ -174,7 +182,7 @@ private fun rebuildTarget(
     previousCategory: WriteCategory?,
 ): NoticeWriteUiState {
     val categories = context.writerRole?.let {
-        createCategories(it, context.availableGisus, targetId, context.canWriteAsSchoolCore)
+        createCategories(it, context.availableGisus, targetId, context.canWriteAsSchoolCore, context.challengerPermission)
     }.orEmpty()
     return context.copy(
         availableCategories = categories.toImmutableList(),
@@ -190,7 +198,7 @@ private fun applyTargetSelection(
     resetSelection: Boolean,
 ): NoticeWriteUiState {
     val (chips, hint) = if (next.writerRole != null && next.selectedCategory != null) {
-        createBoardChips(next.writerRole, next.selectedCategory.type, next.canWriteAsSchoolCore)
+        createBoardChips(next.writerRole, next.selectedCategory.type, next.canWriteAsSchoolCore, next.challengerPermission)
     } else emptyList<BoardChipType>() to null
     return next.copy(
         boardChips = if (refreshBoard) chips.toImmutableList() else before.boardChips,

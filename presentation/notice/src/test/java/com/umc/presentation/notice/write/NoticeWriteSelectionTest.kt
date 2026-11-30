@@ -55,7 +55,7 @@ class NoticeWriteSelectionTest {
     fun `활성 기수의 학교와 파트로 지정한 일반 공지 대상도 보존한다`() {
         val state = selectedState.copy(
             selectedCategory = WriteCategory(WriteCategoryType.GISU, "특정 기수"),
-            targetGisuId = 12,
+            targetGisuId = 12, organizationGisuId = 12,
             selectedPart = UserPart.PLAN,
         )
         val selection = resolve(state)

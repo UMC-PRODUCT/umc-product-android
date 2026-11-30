@@ -156,3 +156,35 @@ private fun singleSchoolRoleState(role: NoticeWriterRole, schoolName: String): N
 fun NoticeOrganizationEmptyShot() {
     UmcTheme { NoticeOrganizationEmptyPreview() }
 }
+
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+fun NoticeWriteCentralSchoolPartShot() {
+    UmcTheme { NoticeWriteCentralSchoolPartPreview() }
+}
+
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+fun NoticeWriteOperatingPastPartShot() {
+    UmcTheme { NoticeWriteOperatingPastPartPreview() }
+}
+
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+fun NoticeWriteEducationChallengerShot() {
+    UmcTheme { NoticeWriteEducationChallengerPreview() }
+}
+
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+fun NoticeWriteOperatingAllGisuShot() {
+    UmcTheme { NoticeWriteOperatingAllGisuPreview() }
+}

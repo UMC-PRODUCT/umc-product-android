@@ -170,7 +170,7 @@ class NoticeWriteTargetTransitionsTest {
         assertReset(result.state)
         val challenger = selectTargetCategory(before, gisu).state
         assertEquals(9, challenger.targetGisuId)
-        assertEquals(listOf(BoardChipType.ALL, BoardChipType.PART), challenger.boardChips)
+        assertEquals(listOf(BoardChipType.ALL, BoardChipType.CHAPTER, BoardChipType.SCHOOL, BoardChipType.PART), challenger.boardChips)
     }
 
     @Test
@@ -237,7 +237,7 @@ class NoticeWriteTargetTransitionsTest {
 
         val selectedGisu = selectTargetGisu(fallback, past).state
         val before = selectTargetCategory(selectedGisu, gisu).state.copy(
-            selectedSchool = school, selectedPart = UserPart.PLAN,
+            selectedSchool = school, selectedPart = UserPart.PLAN, organizationGisuId = 9,
         )
         assertTrue(before.canSelectPart)
         val beforeRequest = requireNotNull(buildNoticeTargetRequest(before))

@@ -303,11 +303,13 @@ class NoticeWriteTargetTest {
     }
 
     @Test
-    fun `과거 기수 챌린저 공지는 파트를 거절하고 전체 대상은 허용한다`() {
+    fun `Super Admin은 과거 기수 파트를 거절하고 총괄단은 허용한다`() {
         val gisus = persistentListOf(GisuItem(12, 12), GisuItem(9, 9))
         listOf(NoticeWriterRole.SUPER_ADMIN, NoticeWriterRole.CENTRAL_CORE).forEach { role ->
             val current = state(role, WriteCategoryType.GISU).copy(targetGisuId = 9, availableGisus = gisus)
-            assertNull(buildNoticeTargetRequest(current.copy(selectedPart = UserPart.PLAN)))
+            val partTarget = buildNoticeTargetRequest(current.copy(selectedPart = UserPart.PLAN))
+            if (role == NoticeWriterRole.SUPER_ADMIN) assertNull(partTarget)
+            else assertEquals(listOf("PLAN"), partTarget?.targetParts)
             assertEquals(9, buildNoticeTargetRequest(current.copy(isAllSelected = true))?.targetGisuId)
         }
     }
@@ -366,6 +368,7 @@ class NoticeWriteTargetTest {
         writerRole = role,
         selectedCategory = WriteCategory(category, category.name),
         targetGisuId = 12,
+        organizationGisuId = 12,
         authorityGisuId = 12,
         availableGisus = persistentListOf(GisuItem(gisuId = 12, generation = 12)),
     )
