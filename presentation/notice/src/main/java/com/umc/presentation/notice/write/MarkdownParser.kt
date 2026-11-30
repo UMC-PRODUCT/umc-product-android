@@ -108,7 +108,10 @@ internal object MarkdownParser {
         var best: InlineToken? = null
         var bestPriority = Int.MAX_VALUE
         // 이미 소비한 링크·코드의 URL은 제외하고, 일반 텍스트 구간에서 한 번만 검색한다.
-        val plainUrls = if (detectPlainUrls) PLAIN_URL_REGEX.findAll(region, from).map { it.range }.toList() else emptyList()
+        val opaque = if (detectPlainUrls) (MARKDOWN_CODE_REGEX.findAll(region) + MARKDOWN_LINK_REGEX.findAll(region))
+            .map { it.range }.toList() else emptyList()
+        val plainUrls = if (detectPlainUrls) PLAIN_URL_REGEX.findAll(region, from)
+            .filter { url -> opaque.none { url.range.first in it } }.map { it.range }.toList() else emptyList()
 
         InlineTokenKind.entries.forEachIndexed { priority, kind ->
             if (!includeEmptyPairs && kind.isEmptyPair) return@forEachIndexed
@@ -116,7 +119,7 @@ internal object MarkdownParser {
             while (isInvalidMixedWhitespace(token, region) ||
                 plainUrls.any { url ->
                     token.start in url || (token.kind != InlineTokenKind.CODE && token.kind != InlineTokenKind.LINK &&
-                        token.innerEnd in url && token.end <= url.last)
+                        (token.kind.closingMarker?.length ?: 0) < 2 && token.innerEnd in url && token.end <= url.last)
                 }
             ) {
                 token = kind.findToken(region, token.start + 1, failedTokens) ?: return@forEachIndexed
@@ -242,7 +245,12 @@ internal enum class InlineTokenKind(
             val url = PLAIN_URL_REGEX.matchAt(text, cursor)
             if (url != null) {
                 val urlEnd = cursor + trimTrailingUrlPunctuation(url.value).length
-                cursor = if (urlEnd >= cursor + close.length && text.substring(0, urlEnd).endsWith(close)) {
+                val embeddedClose = if (close.length >= 2) text.indexOf(close, cursor).takeIf {
+                    it >= cursor && it < urlEnd && !isMarkdownEscaped(text, it)
+                } else null
+                cursor = if (embeddedClose != null) {
+                    embeddedClose
+                } else if (urlEnd >= cursor + close.length && text.substring(0, urlEnd).endsWith(close)) {
                     urlEnd - close.length
                 } else url.range.last + 1
                 continue
@@ -266,7 +274,11 @@ internal enum class InlineTokenKind(
                 // 양끝에서 같은 마커 묶음의 첫 문자를 escape한 리터럴을 부분 서식으로 읽지 않는다.
                 val escapedPrefix = at > 0 && text[at - 1] == open.first() && isMarkdownEscaped(text, at - 1)
                 if (escapedPrefix && text[cursor - 1] == open.first() && isMarkdownEscaped(text, cursor - 1)) return fail()
-                if (!text[cursor - 1].isWhitespace()) {
+                // 작성 중 닫는 마커 직전의 공백도 본문으로 읽어 마커가 갑자기 노출되지 않게 한다.
+                val afterClose = text.getOrNull(cursor + close.length)
+                val trailingSpaceClose = (this == BOLD || this == STRIKETHROUGH) &&
+                    (afterClose == null || afterClose.isWhitespace() || afterClose in ".,!?;:)")
+                if (!text[cursor - 1].isWhitespace() || trailingSpaceClose) {
                     return InlineToken(at, cursor + close.length, open.length, close.length, this)
                 }
                 // 안쪽 공백이 붙은 닫는 마커를 넘어 다음 토큰까지 삼키지 않는다.

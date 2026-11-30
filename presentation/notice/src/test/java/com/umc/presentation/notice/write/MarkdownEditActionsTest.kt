@@ -214,10 +214,10 @@ class MarkdownEditActionsTest {
     }
 
     @Test
-    fun `여러 줄 AI 텍스트 삽입도 기존 Enter의 인라인 종료를 적용한다`() {
+    fun `여러 줄 AI 텍스트는 기존 서식을 닫고 독립 문단으로 삽입한다`() {
         val result = MarkdownEditActions.insertText(TextFieldValue("**강조**", TextRange(4)), "요약1\r\n요약2")
-        assertEquals("**강조요약1**\n요약2", result.text)
-        assertEquals("강조요약1\n요약2", editorText(result.text))
+        assertEquals("**강조**\n요약1\n요약2", result.text)
+        assertEquals("강조\n요약1\n요약2", editorText(result.text))
         assertEquals(TextRange(result.text.length), result.selection)
         assertEquals("first\n\nlast", MarkdownEditActions.insertText(TextFieldValue(), "first\n\nlast").text)
     }

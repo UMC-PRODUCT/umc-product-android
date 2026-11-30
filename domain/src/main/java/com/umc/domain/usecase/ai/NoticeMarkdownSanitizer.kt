@@ -15,7 +15,7 @@ object NoticeMarkdownSanitizer {
 
     private val CODE_FENCE = Regex("^\\s*```[a-zA-Z]*\\s*\\n|\\n\\s*```\\s*$")
     private val LEADING_PREAMBLE = Regex(
-        "^\\s*(?:다음은|아래는)[^\\n]{0,40}(?:입니다|이에요|예요)[.:]?\\s*\\n+",
+        "^\\s*(?:다음은|아래는)[ \\t]+(?:요약(?:문)?|결과|다듬은 (?:공지|공지사항|문장|본문)|수정된 (?:공지|본문)|정리한 내용)(?:입니다|이에요|예요)[.:]?\\s*\\n+",
     )
     private val HORIZONTAL_RULE = Regex("^[ \\t]*(?:-{3,}|\\*{3,}|_{3,})[ \\t]*\\r?\\n?", RegexOption.MULTILINE)
     private val TABLE_SEPARATOR = Regex("^[ \\t]*\\|[ \\t:|-]*-{2,}[ \\t:|-]*\\|[ \\t]*\\r?\\n?", RegexOption.MULTILINE)
@@ -47,11 +47,11 @@ object NoticeMarkdownSanitizer {
     /** 모델 출력에서 코드 원문과 빈 줄을 보존하며 지원 문법을 보정한다. */
     fun sanitize(raw: String): String {
         var text = normalizeNewlines(raw)
-        do {
-            val previous = text
-            text = LEADING_PREAMBLE.replace(text, "")
-            text = CODE_FENCE.replace(text, "")
-        } while (text != previous)
+        // 머리말과 본문을 완전히 구분할 수 없으므로 외곽 머리말은 한 번만 제거한다.
+        val withoutPreamble = LEADING_PREAMBLE.replaceFirst(text, "")
+        val removedPreamble = withoutPreamble != text
+        text = CODE_FENCE.replace(withoutPreamble, "")
+        if (!removedPreamble) text = LEADING_PREAMBLE.replaceFirst(text, "")
         text = replaceOutsideCode(text, TABLE_SEPARATOR) { "" }
         text = replaceOutsideCode(text, TABLE_ROW) { m ->
             val cells = tableCells(m.groupValues[1])

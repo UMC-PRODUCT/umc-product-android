@@ -275,7 +275,10 @@ class MarkdownVisualTransformation(
                     hidden += HiddenRange(innerEnd, closeEnd, mapAfter = false)
                     val decorations = inheritedDecorations + token.kind.decorations
                     token.kind.spanStyle(linkColor, decorations, token.argument)?.let { style ->
-                        spans += SpanRange(style, innerStart, innerEnd)
+                        val styledEnd = if (token.kind == InlineTokenKind.BOLD || token.kind == InlineTokenKind.STRIKETHROUGH) {
+                            innerEnd - raw.substring(innerStart, innerEnd).takeLastWhile { it == ' ' || it == '\t' }.length
+                        } else innerEnd
+                        spans += SpanRange(style, innerStart, styledEnd)
                     }
                     collectInline(
                         raw = raw,
@@ -438,11 +441,12 @@ class MarkdownVisualTransformation(
         links.forEach { link ->
             val start = mapping.originalToTransformed(link.start)
             val end = mapping.originalToTransformed(link.end)
-            if (start < end) {
+            val target = normalizeLinkTarget(link.url)
+            if (start < end && target != null) {
                 builder.addLink(
                     clickable = LinkAnnotation.Clickable(
-                        tag = link.url,
-                        linkInteractionListener = { onOpenUrl?.invoke(link.url) },
+                        tag = target,
+                        linkInteractionListener = { onOpenUrl?.invoke(target) },
                     ),
                     start = start,
                     end = end,

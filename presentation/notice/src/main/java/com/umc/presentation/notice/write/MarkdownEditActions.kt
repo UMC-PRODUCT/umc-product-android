@@ -388,7 +388,9 @@ object MarkdownEditActions {
         val lineEnd = text.indexOf('\n', lineStart).let { if (it == -1) text.length else it }
         val line = text.substring(lineStart, lineEnd)
 
-        val existing = findBlockPrefix(line)
+        val existing = if (heading == MarkdownHeading.BODY) {
+            headingPrefixes.firstOrNull { line.startsWith(it) }.orEmpty()
+        } else findBlockPrefix(line)
         if (existing == heading.prefix) return value
 
         val newLine = heading.prefix + line.removePrefix(existing)
@@ -431,20 +433,31 @@ object MarkdownEditActions {
             """<mark color="${color.markColorCode}">""", MARK_CLOSE, color.markColorCode,
         )
 
-    /** 커서 위치(선택 영역이 있으면 그 자리)에 [text]를 넣고 커서를 끝으로 옮긴다 */
+    /** 선택 영역을 [text]로 교체한다. 여러 줄 결과는 앞뒤 서식을 유지한 독립 문단으로 삽입한다. */
     fun insertText(value: TextFieldValue, text: String): TextFieldValue {
         val normalized = normalizeEditorInput(text)
         if ('\n' in normalized) {
-            var result = value
-            normalized.split('\n').forEachIndexed { index, line ->
-                if (index > 0) {
-                    val at = result.selection.min
-                    val current = result.copy(text = result.text.replaceRange(at, at, "\n"), selection = TextRange(at + 1))
-                    result = closeMarkersOnNewline(result, current)
-                }
-                result = insertText(result, line)
+            val start = value.selection.min
+            val end = value.selection.max
+            val head = splitInlineAt(value.text, start).first
+            var tail = value.text.substring(end)
+            val lineEnd = value.text.indexOf('\n', end).let { if (it < 0) value.text.length else it }
+            val markers = MarkdownScanner.openMarkersAt(value.text, end)
+            val retained = markers.filter { marker ->
+                val closeAt = marker.closeStart ?: lineEnd
+                value.text.substring(end, maxOf(end, closeAt)).isNotBlank()
             }
-            return result
+            // 뒤에 본문이 없는 서식의 닫는 마커만 제거하고, 나머지는 원래 위치에 남긴다.
+            markers.filterNot { it in retained }.mapNotNull { marker ->
+                marker.closeStart?.let { it until it + marker.close.length }
+            }.sortedByDescending { it.first }.forEach { range ->
+                tail = tail.removeRange(range.first - end, range.last + 1 - end)
+            }
+            tail = retained.joinToString("") { it.open } + tail
+            val prefix = head + if (head.isNotEmpty() && !head.endsWith('\n') && !normalized.startsWith('\n')) "\n" else ""
+            val suffix = if (tail.isNotEmpty() && !tail.startsWith('\n') && !normalized.endsWith('\n')) "\n$tail" else tail
+            // AI 결과는 키 입력처럼 한 줄씩 재해석하지 않고 독립 문단의 원문으로 삽입한다.
+            return value.copy(text = prefix + normalized + suffix, selection = TextRange(prefix.length + normalized.length))
         }
         val start = value.selection.min
         val newText = value.text.replaceRange(start, value.selection.max, normalized)
@@ -536,7 +549,7 @@ object MarkdownEditActions {
      * - 아직 아무것도 입력하지 않은 빈 마커 쌍이면 마커째 지운다.
      *   커서만 밖으로 옮기면 `****` 같은 별표 뭉치가 남고, 거기서 한 번 더 누르면
      *   `***`(굵게+기울임)로 읽혀 누르지도 않은 기울임까지 켜진다
-     * - 이미 입력한 내용이 있으면 닫는 마커 뒤로 커서를 옮겨 스타일을 끝낸다
+     * - 이미 입력한 내용이 있으면 대칭 서식의 끝 공백을 밖으로 옮기고 커서를 이동해 스타일을 끝낸다
      */
     private fun deactivateOrInsert(
         value: TextFieldValue,
@@ -559,7 +572,13 @@ object MarkdownEditActions {
                 .removeRange(at - marker.open.length, at)
             value.copy(text = newText, selection = TextRange(at - marker.open.length))
         } else {
-            value.copy(selection = TextRange(at + marker.close.length))
+            val before = text.substring(0, at)
+            val trimmed = before.trimEnd(' ', '\t')
+            // 대칭 서식은 끝 공백을 닫는 마커 밖에 남겨 다음 입력의 서식을 종료한다.
+            val newText = if (marker.close == "**" || marker.close == "~~" || marker.close == "_") {
+                trimmed + marker.close + before.substring(trimmed.length) + text.substring(at + marker.close.length)
+            } else text
+            value.copy(text = newText, selection = TextRange(at + marker.close.length))
         }
     }
 

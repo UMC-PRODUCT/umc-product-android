@@ -160,7 +160,7 @@ class MarkdownVisualTransformationTest {
 
     @Test
     fun `공백 인접 복합 마커는 다른 서식으로 재해석하지 않는다`() {
-        listOf("*** ***", "*** 강조 ***", "**_ _**", "**_ 강조 _**", "**강조 **").forEach { raw ->
+        listOf("*** ***", "*** 강조 ***", "**_ _**", "**_ 강조 _**").forEach { raw ->
             val text = editorParser().parse(raw).transformed.text
             assertEquals(raw, text.text)
             assertTrue(raw, text.spanStyles.isEmpty())
@@ -269,12 +269,12 @@ class MarkdownVisualTransformationTest {
     }
 
     @Test
-    fun `마커 안쪽 공백은 편집 모드에서 서식으로 인식하지 않고 읽기 모드에서는 레거시 공백 마커를 구제한다`() {
+    fun `끝 공백이 있는 굵게와 취소선은 편집 중에도 표시하고 빈 레거시 마커는 읽기에서 구제한다`() {
         val raw = "**일시: ** 및 ~~취소 ~~ 그리고 ** ** 와 2 * 3"
 
         val editorText = editorParser().parse(raw).transformed.text
-        assertEquals(raw, editorText.text)
-        assertFalse(editorText.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertEquals("일시:  및 취소  그리고 ** ** 와 2 * 3", editorText.text)
+        assertTrue(editorText.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
 
         val readOnlyText = readOnlyParser().parse(raw).transformed.text
         assertEquals("일시:  및 취소  그리고   와 2 * 3", readOnlyText.text)
@@ -302,7 +302,7 @@ class MarkdownVisualTransformationTest {
         val text = readOnlyParser().parse("[링크](  HTTPS://umc.dev/path  )").transformed.text
         assertEquals("링크", text.text)
         val link = text.getLinkAnnotations(0, text.length).single().item as LinkAnnotation.Clickable
-        assertEquals("HTTPS://umc.dev/path", link.tag)
+        assertEquals("https://umc.dev/path", link.tag)
         // URL 구간은 닫는 괄호와 백슬래시만 해제한다. 일반 텍스트의 15자 규칙과 구분한다.
         assertEquals("""https://a.dev/\(x)\tail""", unescapeLinkUrl("""https://a.dev/\(x\)\\tail"""))
     }
@@ -313,7 +313,7 @@ class MarkdownVisualTransformationTest {
         val text = readOnlyParser().parse(raw).transformed.text
         assertEquals("안내 HTTPS://a.dev/a(1)_b. 끝", text.text)
         val link = text.getLinkAnnotations(0, text.length).single()
-        assertEquals("HTTPS://a.dev/a(1)_b", (link.item as LinkAnnotation.Clickable).tag)
+        assertEquals("https://a.dev/a(1)_b", (link.item as LinkAnnotation.Clickable).tag)
         assertEquals("HTTPS://a.dev/a(1)_b", text.text.substring(link.start, link.end))
     }
 

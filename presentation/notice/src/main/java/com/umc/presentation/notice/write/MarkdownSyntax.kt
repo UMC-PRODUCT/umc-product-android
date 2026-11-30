@@ -58,7 +58,7 @@ internal fun preprocessForReadOnly(raw: String): String =
 /**
  * 과거 저장된 `**일시: **`, `** **`, `~~취소 ~~`, `~~ ~~`처럼
  * 마커 안쪽에 공백이 붙은 레거시 표현을 파싱 전에 마커 바깥으로 분리한다.
- * 단독 `*`/`_`는 `2 * 3`, `user_name` 훼손을 막기 위해 정규화하지 않는다.
+ * 앞 공백만 붙은 문장은 리터럴로 보존한다. 단독 `*`/`_`도 일반 문장 훼손을 막기 위해 정규화하지 않는다.
  */
 internal fun normalizeLegacyWhitespaceMarkers(text: String): String {
     val result = StringBuilder(text.length)
@@ -80,7 +80,9 @@ private fun normalizeLegacyPlainSegment(text: String): String {
         while (cursor < result.length) {
             val match = regex.findUnescaped(result, cursor) ?: break
             normalized.append(result, cursor, match.range.first)
-            normalized.append(relocateEdgeSpaces(match.groupValues[1], marker))
+            val inner = match.groupValues[1]
+            val leadingOnly = inner.firstOrNull()?.isWhitespace() == true && inner.lastOrNull()?.isWhitespace() != true
+            normalized.append(if (leadingOnly) match.value else relocateEdgeSpaces(inner, marker))
             cursor = match.range.last + 1
         }
         normalized.append(result, cursor, result.length)
@@ -126,6 +128,14 @@ internal fun isAllowedLinkScheme(url: String): Boolean {
     if (colonIndex <= 0) return false
     val scheme = trimmed.substring(0, colonIndex).lowercase(Locale.ROOT)
     return scheme in ALLOWED_LINK_SCHEMES
+}
+
+/** 외부 실행에 넘길 때 스킴만 소문자로 바꾸고 경로·쿼리의 대소문자는 보존한다. */
+internal fun normalizeLinkTarget(url: String): String? {
+    val trimmed = url.trim()
+    if (!isAllowedLinkScheme(trimmed)) return null
+    val colon = trimmed.indexOf(':')
+    return trimmed.substring(0, colon).lowercase(Locale.ROOT) + trimmed.substring(colon)
 }
 
 /** Plain URL 끝에 붙은 문장부호(`.`, `,`, `;`, `:`, `!`, `?` 및 짝 없는 `)`)를 제거한다 */

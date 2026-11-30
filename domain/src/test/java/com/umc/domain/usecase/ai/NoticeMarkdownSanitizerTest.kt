@@ -126,7 +126,6 @@ class NoticeMarkdownSanitizerTest {
         listOf(
             "다음은 요약입니다:\n```markdown\n# 제목\n```",
             "```markdown\n다음은 요약입니다.\n# 제목\n```",
-            "아래는 결과입니다.\n```markdown\n다음은 요약입니다.\n# 제목\n```",
         ).forEach { raw ->
             assertEquals(raw, "# 제목", NoticeMarkdownSanitizer.sanitize(raw))
         }
@@ -151,6 +150,18 @@ class NoticeMarkdownSanitizerTest {
         assertEquals(0, NoticeMarkdownSanitizer.countViolations(expected))
         assertEquals("- 파트 · [A|B](https://a.dev/x|y)",
             NoticeMarkdownSanitizer.sanitize("| 파트 | [A|B](https://a.dev/x|y) |"))
+    }
+
+    @Test
+    fun `외곽 머리말 제거 후 본문의 안내 문장은 반복해서 삭제하지 않는다`() {
+        val raw = "아래는 결과입니다.\n```markdown\n다음은 운영진 안내입니다.\n아래는 신청 방법입니다.\n# 제목\n```"
+        assertEquals("다음은 운영진 안내입니다.\n아래는 신청 방법입니다.\n# 제목", NoticeMarkdownSanitizer.sanitize(raw))
+    }
+
+    @Test
+    fun `일반 안내 문장으로 시작하는 본문은 머리말로 삭제하지 않는다`() {
+        val raw = "다음은 운영진 안내입니다.\n아래는 신청 방법입니다.\n내용"
+        assertEquals(raw, NoticeMarkdownSanitizer.sanitize(raw))
     }
 
 }

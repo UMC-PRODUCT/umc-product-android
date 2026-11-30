@@ -37,7 +37,9 @@ internal fun editSelectedMarkdownStyle(
                         append(raw[index])
                     }
                 } else raw.substring(a, b)
-                runs += InlineEditRun(text, wrappers, a >= start && b <= end, editable)
+                // 링크를 공통 바깥 래퍼로 유지해야 라벨 일부를 꾸며도 URL이 여러 링크로 분리되지 않는다.
+                val ordered = wrappers.sortedBy { if (it.kind == InlineTokenKind.LINK) 0 else 1 }
+                runs += InlineEditRun(text, ordered, a >= start && b <= end, editable)
             }
         }
     }
