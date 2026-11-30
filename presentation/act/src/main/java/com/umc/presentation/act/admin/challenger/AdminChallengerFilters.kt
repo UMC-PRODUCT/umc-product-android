@@ -67,13 +67,12 @@ data class AdminChallengerFilterOption(val id: Long, val label: String)
 
 /**
  * 선택지와 고정 여부는 호출부에서 전달하며, 이 UI에서는 권한이나 서버 조회 범위를 판단하지 않는다.
- * 어드민 상벌점 관리와 일반 멤버 목록이 함께 쓴다. 보여 줄 값을 알 수 없는 칩은 [isHidden]으로 숨긴다.
+ * 어드민 상벌점 관리와 일반 멤버 목록이 함께 쓰고, 고정 칩은 칩 줄에 그리지 않는다.
  */
 data class AdminChallengerFilterUi(
     val selectedOption: AdminChallengerFilterOption? = null,
     val options: ImmutableList<AdminChallengerFilterOption> = persistentListOf(),
     val isFixed: Boolean = false,
-    val isHidden: Boolean = false,
 )
 
 data class AdminChallengerFiltersUi(
@@ -97,7 +96,7 @@ internal fun AdminChallengerFilterBar(
 
     LaunchedEffect(filters) {
         val opened = openedFilter
-        if (opened != null && !filters.forType(opened).isSelectable) openedFilter = null
+        if (opened != null && filters.forType(opened).isFixed) openedFilter = null
     }
 
     val selectableFilters = AdminChallengerFilterType.entries.filterNot { filters.forType(it).isFixed }
@@ -110,7 +109,6 @@ internal fun AdminChallengerFilterBar(
     ) {
         selectableFilters.forEach { type ->
             val filter = filters.forType(type)
-            if (filter.isHidden) return@forEach
             ChallengerFilterChip(
                 label = filter.selectedOption?.label ?: type.label,
                 isSelected = filter.selectedOption != null,
@@ -128,8 +126,8 @@ internal fun AdminChallengerFilterBar(
 
     openedFilter?.let { type ->
         val filter = filters.forType(type)
-        // 바텀시트가 열린 동안 호출부에서 고정·숨김 상태로 바뀌어도 선택 동작을 허용하지 않는다.
-        if (filter.isSelectable) {
+        // 바텀시트가 열린 동안 호출부에서 고정 상태로 바뀌어도 선택 동작을 허용하지 않는다.
+        if (!filter.isFixed) {
             AdminChallengerFilterBottomSheet(
                 type = type,
                 filter = filter,
@@ -271,8 +269,6 @@ internal fun AdminChallengerFilterSheetContent(
         },
     )
 }
-
-private val AdminChallengerFilterUi.isSelectable: Boolean get() = !isFixed && !isHidden
 
 private fun AdminChallengerFiltersUi.forType(type: AdminChallengerFilterType): AdminChallengerFilterUi =
     when (type) {

@@ -10,8 +10,9 @@ import com.umc.presentation.act.admin.challenger.toFiltersUi
 /**
  * 일반 멤버 목록의 조회 범위. 필터 칩과 목록 조회 조건을 정한다.
  *
- * 일반 모드는 사용자가 바꿀 수 있는 칩만 보인다. 기수는 늘 활성 기수로 고정이라 칩을 숨기고,
- * 지부·학교 칩은 전 학교 범위에서 지부·학교 목록을 받은 뒤에만 보인다. 파트 칩은 늘 보인다.
+ * 어드민 목록(#410)과 같이 고를 수 있는 칩만 보인다. 고를 수 없는 칩은 고정으로 넘기고, 칩 줄이 고정 칩을 그리지 않는다.
+ * 기수는 늘 활성 기수로 고정이라 보이지 않고, 지부·학교 칩은 전 학교 범위에서 지부·학교 목록을 받은 뒤에만 보인다.
+ * 파트 칩은 늘 고를 수 있어 보인다.
  * 실제 학교 범위는 data 계층이 같은 규칙([com.umc.domain.model.act.challenger.canSearchAllSchools])으로 정한다.
  */
 sealed interface NormalChallengerFilterScope {
@@ -58,10 +59,10 @@ internal val NormalChallengerFilterScope.listCondition: ListCondition?
         return condition.takeUnless { it.gisuId == null && it.chapterId == null && it.schoolId == null }
     }
 
-/** 바꿀 수 있는 칩만 보인다. 지부·학교를 고를 수 있는 전 학교 범위가 아니면 기수·지부·학교 칩을 모두 숨긴다. */
+/** 지부·학교를 고를 수 있는 전 학교 범위가 아니면 기수·지부·학교 칩을 모두 고정(보이지 않음)으로 둔다. */
 internal fun NormalChallengerFilterScope.toFiltersUi(): AdminChallengerFiltersUi =
-    organizationFilters?.toFiltersUi(gisu = hiddenChip)
-        ?: AdminChallengerFiltersUi(gisu = hiddenChip, chapter = hiddenChip, school = hiddenChip)
+    organizationFilters?.toFiltersUi(gisu = unselectableChip)
+        ?: AdminChallengerFiltersUi(gisu = unselectableChip, chapter = unselectableChip, school = unselectableChip)
 
 internal fun NormalChallengerUiState.filterUi(): AdminChallengerFiltersUi = filterScope.toFiltersUi()
 
@@ -70,4 +71,5 @@ internal fun UserInfo.activeGisuOrNull(): GisuItem? = currentGisuMemberInfo
     ?.takeIf { it.gisuId > 0 && it.generation > 0 }
     ?.let { GisuItem(gisuId = it.gisuId.toInt(), generation = it.generation.toInt(), isActive = true) }
 
-private val hiddenChip = AdminChallengerFilterUi(isHidden = true)
+// 고를 수 없는 칩. 칩 줄은 고정 칩을 그리지 않는다.
+private val unselectableChip = AdminChallengerFilterUi(isFixed = true)

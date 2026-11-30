@@ -19,26 +19,24 @@ class NormalChallengerFilterUiTest {
         mapOf(4 to listOf(10, 30), 5 to listOf(20)),
     )
 
-    private val AdminChallengerFiltersUi.allHidden get() = gisu.isHidden && chapter.isHidden && school.isHidden
+    // 칩 줄은 고정 칩을 그리지 않으므로, 고정이면 화면에서 보이지 않는다(#410과 같은 규칙).
+    private val AdminChallengerFiltersUi.allFixed get() = gisu.isFixed && chapter.isFixed && school.isFixed
 
-    @Test fun `바꿀 수 있는 칩이 없는 범위는 기수 지부 학교 칩을 모두 숨긴다`() {
-        assertTrue(NormalChallengerFilterScope.Loading.toFiltersUi().allHidden)
-        assertTrue(NormalChallengerFilterScope.Unavailable.toFiltersUi().allHidden)
-        // 본인 학교 범위는 기수·지부·학교가 모두 고정이라 파트 칩만 남는다.
-        assertTrue(NormalChallengerFilterScope.OwnSchool.toFiltersUi().allHidden)
-        // 전 학교 범위라도 지부·학교 목록을 받는 중이거나 받지 못했으면 고를 수 없으니 숨긴다.
-        assertTrue(NormalChallengerFilterScope.AllSchools(gisu).toFiltersUi().allHidden)
-        assertTrue(NormalChallengerFilterScope.AllSchools(gisu = null).toFiltersUi().allHidden)
+    @Test fun `고를 수 있는 칩이 없는 범위는 기수 지부 학교 칩을 모두 고정으로 둔다`() {
+        assertTrue(NormalChallengerFilterScope.Loading.toFiltersUi().allFixed)
+        assertTrue(NormalChallengerFilterScope.Unavailable.toFiltersUi().allFixed)
+        // 본인 학교 범위는 기수·지부·학교가 모두 고정이라 파트 칩만 보인다.
+        assertTrue(NormalChallengerFilterScope.OwnSchool.toFiltersUi().allFixed)
+        // 전 학교 범위라도 지부·학교 목록을 받는 중이거나 받지 못했으면 고를 수 없다.
+        assertTrue(NormalChallengerFilterScope.AllSchools(gisu).toFiltersUi().allFixed)
+        assertTrue(NormalChallengerFilterScope.AllSchools(gisu = null).toFiltersUi().allFixed)
     }
 
-    @Test fun `전 학교 범위는 고를 수 있는 지부와 학교 칩만 보이고 기수는 숨긴다`() {
+    @Test fun `전 학교 범위는 지부와 학교를 고를 수 있고 기수는 고정이다`() {
         val filters = ChallengerManagementFilters.allSchools(gisu, organization).selectChapter(4)
         val ui = NormalChallengerFilterScope.AllSchools(gisu, filters).toFiltersUi()
-        assertTrue(ui.gisu.isHidden)
-        listOf(ui.chapter, ui.school).forEach {
-            assertFalse(it.isHidden)
-            assertFalse(it.isFixed)
-        }
+        assertTrue(ui.gisu.isFixed)
+        listOf(ui.chapter, ui.school).forEach { assertFalse(it.isFixed) }
         assertEquals("서울", ui.chapter.selectedOption?.label)
         assertEquals(listOf(4L, 5L), ui.chapter.options.map { it.id })
         // 고른 지부에 속한 학교만 선택지로 보인다.

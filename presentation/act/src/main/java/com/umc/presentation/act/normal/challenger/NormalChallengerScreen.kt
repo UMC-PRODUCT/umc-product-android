@@ -300,13 +300,13 @@ private fun SearchBar(
             prevIconTint = grey400()
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
-
+        // 검색창과의 간격은 칩 줄에 둔다. 보일 칩이 없으면 칩 줄과 간격이 함께 빠진다(어드민 목록과 같음).
         AdminChallengerFilterBar(
             filters = filters,
             selectedPart = selectedPart,
             onPartFilterClick = onPartFilterClick,
             onFilterSelected = onFilterSelected,
+            modifier = Modifier.padding(top = 16.dp),
         )
     }
 }
