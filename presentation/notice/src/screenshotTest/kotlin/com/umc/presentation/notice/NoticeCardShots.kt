@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.android.tools.screenshot.PreviewTest
 import com.umc.component.theme.UmcTheme
-import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.notice.NoticeSummary
 import com.umc.domain.model.notice.NoticeTarget
 
@@ -34,16 +33,7 @@ fun NoticeTagsCentralShot() {
 fun NoticeCardMustReadMaxTagsShot() {
     UmcTheme {
         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-            NoticeCard(
-                notice = mustReadPreviewNotice.copy(
-                    shouldSendNotification = true,
-                    targetInfo = NoticeTarget(
-                        targetGisuId = 1,
-                        targetChapterId = 1,
-                        targetParts = listOf(UserPart.ANDROID.serverValue),
-                    ),
-                ),
-            )
+            NoticeCardMustReadPreview()
         }
     }
 }
