@@ -22,13 +22,15 @@ interface ChallengerRepository {
     // 일정 생성용 유저 검색하기
     suspend fun searchChallengerSchedule(cursor: Long?, size: Int, keyword: String?): ApiState<ParticipantSearchPage>
 
+    // 학교·지부 조건은 전 학교를 조회하는 사용자에게만 적용되고, 본인 학교 범위에서는 본인 학교로 고정된다.
     suspend fun getChallengerList(
         cursor: Long?,
         size: Int,
         schoolId: Long?,
         gisuId: Long?,
         keyword: String? = null,
-        part: String? = null
+        part: String? = null,
+        chapterId: Long? = null,
     ): ApiState<ChallengerList>
 
     suspend fun getAdminChallengerList(

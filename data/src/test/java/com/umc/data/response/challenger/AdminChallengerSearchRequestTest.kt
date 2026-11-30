@@ -51,6 +51,24 @@ class AdminChallengerSearchRequestTest {
         assertEquals(listOf(2, 50, "ANDROID", "이름", 10L, null, 3L), received)
     }
 
+    @Test fun `일반 전체 학교 검색은 고른 지부를 지부 조건으로 보낸다`() = runBlocking {
+        var received: List<Any?> = emptyList()
+        val api = Proxy.newProxyInstance(ChallengerApi::class.java.classLoader, arrayOf(ChallengerApi::class.java)) { _, method, args ->
+            assertEquals("getChallengers", method.name)
+            received = args!!.dropLast(1)
+            ApiResponse(success = true, code = "OK", message = "", result = ChallengerSearchV2Response())
+        } as ChallengerApi
+        val remote = ChallengerRemoteDataSourceImpl(api)
+        val response = remote.getChallengerList(cursor = null, size = 100, schoolId = null, part = null, keyword = null, chapterId = 4)
+        assertTrue(response is ApiState.Success)
+        // 페이지·크기는 Int, 지부는 Long 으로 넘어간다. listOf 가 전부 Long 으로 추론하지 않게 타입을 적는다.
+        assertEquals(listOf<Any?>(0, 100, null, null, null, 4L, null), received)
+        val queryNames = ChallengerApi::class.java.declaredMethods.single { it.name == "getChallengers" }
+            .parameterAnnotations.take(7)
+            .map { annotations -> annotations.filterIsInstance<Query>().single().value }
+        assertEquals(listOf("page", "size", "part", "keyword", "schoolId", "chapterId", "gisuId"), queryNames)
+    }
+
     @Test fun `관리자 상세와 일반 상세는 각각의 경로에 챌린저 ID를 전달한다`() = runBlocking {
         val calls = mutableListOf<Triple<String, String, Long>>()
         val api = Proxy.newProxyInstance(ChallengerApi::class.java.classLoader, arrayOf(ChallengerApi::class.java)) { _, method, args ->

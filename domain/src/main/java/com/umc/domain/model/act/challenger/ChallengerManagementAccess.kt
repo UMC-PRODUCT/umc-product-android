@@ -21,6 +21,13 @@ fun UserInfo.challengerManagementAccess(gisuId: Long): ChallengerManagementAcces
     }) ChallengerManagementAccess.OWN_SCHOOL else ChallengerManagementAccess.DENIED
 }
 
+/**
+ * 일반 챌린저 목록·검색에서 전 학교를 보는지 판단한다. 최고 관리자와 활성 기수의 중앙운영사무국만 전 학교를 보고,
+ * 그 밖의 사용자는 운영진이든 아니든 본인 학교만 본다. 실제 검색 범위(data)와 활동 탭 필터 칩이 같은 규칙을 쓴다.
+ */
+fun UserInfo.canSearchAllSchools(): Boolean =
+    isSuperAdmin || currentGisuMemberInfo?.roleTypes.orEmpty().any { it in CENTRAL_SEARCH_ROLES }
+
 /** 최고 관리자는 전체 기수 목록을 사용하며, 일반 운영진은 해당 기수 검색 역할이 있는 항목만 사용한다. */
 fun UserInfo.searchableChallengerGisus(gisus: List<GisuItem>): List<GisuItem> = gisus
     .filter { it.gisuId > 0 && it.generation > 0 && challengerManagementAccess(it.gisuId.toLong()) != ChallengerManagementAccess.DENIED }

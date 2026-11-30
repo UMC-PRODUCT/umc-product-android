@@ -24,6 +24,7 @@ class ChallengerRepositoryImpl @Inject constructor(
 
     // 일반 챌린저·일정 검색의 범위. 최고 관리자·현재 기수 중앙운영사무국은 전 학교를 보고,
     // 나머지는 회원 검색에 본인 학교를 넣어 부른다.
+    // 본인 학교 범위에서는 학교를 바꿀 수 없으므로 호출부가 넘긴 학교·지부 조건을 쓰지 않는다.
     private suspend fun searchInScope(
         cursor: Long?,
         size: Int,
@@ -31,6 +32,7 @@ class ChallengerRepositoryImpl @Inject constructor(
         gisuId: Long? = null,
         part: String? = null,
         keyword: String? = null,
+        chapterId: Long? = null,
     ): ApiState<ChallengerCursorResponse> {
         val scope = when (val result = searchScopeProvider.current()) {
             is ApiState.Success -> result.data
@@ -40,7 +42,8 @@ class ChallengerRepositoryImpl @Inject constructor(
             ChallengerSearchScope.AllSchools -> challengerRemoteDataSource.getChallengerList(
                 cursor = cursor, size = size,
                 schoolId = schoolId, gisuId = gisuId,
-                part = part, keyword = keyword
+                part = part, keyword = keyword,
+                chapterId = chapterId,
             )
 
             is ChallengerSearchScope.OwnSchool -> challengerRemoteDataSource.searchMembers(
@@ -90,12 +93,14 @@ class ChallengerRepositoryImpl @Inject constructor(
     override suspend fun getChallengerList(
         cursor: Long?, size: Int,
         schoolId: Long?, gisuId: Long?,
-        keyword: String?, part: String?
+        keyword: String?, part: String?,
+        chapterId: Long?,
     ): ApiState<ChallengerList> {
         return searchInScope(
             cursor = cursor, size = size,
             schoolId = schoolId, gisuId = gisuId,
-            keyword = keyword, part = part
+            keyword = keyword, part = part,
+            chapterId = chapterId,
         ).map { it.toModel() }
     }
 
