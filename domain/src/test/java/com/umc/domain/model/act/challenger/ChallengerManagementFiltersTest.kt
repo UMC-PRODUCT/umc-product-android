@@ -1,5 +1,6 @@
 package com.umc.domain.model.act.challenger
 
+import com.umc.domain.model.CurrentGisuMemberInfo
 import com.umc.domain.model.UserInfo
 import com.umc.domain.model.UserRole
 import com.umc.domain.model.organization.Chapter
@@ -84,6 +85,33 @@ class ChallengerManagementFiltersTest {
         assertNull(ChallengerManagementFilters.create(member, newer, organization.copy(schoolIdsByChapter = emptyMap())))
         assertNull(ChallengerManagementFilters.create(member, newer, organization.copy(schoolIdsByChapter = mapOf(4 to listOf(10), 5 to listOf(10)))))
         assertNull(ChallengerManagementFilters.create(member, newer, organization.copy(schoolList = emptyList())))
+    }
+
+    @Test fun `일반 목록은 최고 관리자와 활성 기수 중앙운영사무국만 전 학교를 본다`() {
+        fun active(vararg roleTypes: String) = UserInfo(
+            id = 1, schoolId = 10,
+            currentGisuMemberInfo = CurrentGisuMemberInfo(2, 12, null, isAdmin = true, roleTypes = roleTypes.toList()),
+        )
+        assertTrue(UserInfo(id = 1, isSuperAdmin = true).canSearchAllSchools())
+        listOf("CENTRAL_PRESIDENT", "CENTRAL_VICE_PRESIDENT", "CENTRAL_OPERATING_TEAM_MEMBER", "CENTRAL_EDUCATION_TEAM_MEMBER").forEach {
+            assertTrue(active(it).canSearchAllSchools())
+        }
+        listOf("SCHOOL_PRESIDENT", "SCHOOL_VICE_PRESIDENT", "CHAPTER_PRESIDENT", "SCHOOL_PART_LEADER", "UNKNOWN").forEach {
+            assertFalse(active(it).canSearchAllSchools())
+        }
+        // 과거 기수의 중앙 역할(roles)만 있고 활성 기수 역할이 아니면 본인 학교 범위다.
+        assertFalse(user(role("CENTRAL_PRESIDENT", gisuId = 90)).canSearchAllSchools())
+        assertFalse(UserInfo(id = 1, schoolId = 10).canSearchAllSchools())
+    }
+
+    @Test fun `일반 목록의 전 학교 범위는 처음에 전체이고 지부와 학교를 고를 수 있다`() {
+        val filters = ChallengerManagementFilters.allSchools(newer, organization)
+        assertFalse(filters.isOrganizationFixed)
+        assertNull(filters.chapterId)
+        assertNull(filters.schoolId)
+        val selected = filters.selectChapter(5).selectSchool(20)
+        assertEquals(5L, selected.chapterId)
+        assertEquals(20L, selected.schoolId)
     }
 
     @Test fun `지부 변경은 학교를 초기화하고 범위 밖의 학교 선택은 무시한다`() {

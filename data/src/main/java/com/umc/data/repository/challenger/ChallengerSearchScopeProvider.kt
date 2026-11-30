@@ -4,10 +4,10 @@ import com.umc.data.dataSource.local.AppDataStore
 import com.umc.data.dataSource.remote.member.MemberRemoteDataSource
 import com.umc.data.response.member.MemberResponse.Companion.toDomain
 import com.umc.domain.model.UserInfo
+import com.umc.domain.model.act.challenger.canSearchAllSchools
 import com.umc.domain.model.base.ApiState
 import com.umc.domain.model.base.FailState
 import com.umc.domain.model.base.map
-import com.umc.domain.model.enums.RoleType
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 
@@ -43,22 +43,11 @@ class ChallengerSearchScopeProvider @Inject constructor(
     }
 
     private fun UserInfo.toScope(): ApiState<ChallengerSearchScope> {
-        val isCentral = isSuperAdmin ||
-            currentGisuMemberInfo?.roleTypes.orEmpty().any { it in CENTRAL_ROLE_TYPES }
-        if (isCentral) return ApiState.Success(ChallengerSearchScope.AllSchools)
+        if (canSearchAllSchools()) return ApiState.Success(ChallengerSearchScope.AllSchools)
         // 학교를 모르면 전 학교로 넓히지 않고 실패로 돌린다
         if (schoolId <= 0) {
             return ApiState.Fail(FailState(code = "SCHOOL_UNKNOWN", message = "내 학교 정보를 불러오지 못했어요. 다시 시도해주세요."))
         }
         return ApiState.Success(ChallengerSearchScope.OwnSchool(schoolId, currentGisuMemberInfo?.gisuId))
-    }
-
-    private companion object {
-        val CENTRAL_ROLE_TYPES = setOf(
-            RoleType.CENTRAL_PRESIDENT,
-            RoleType.CENTRAL_VICE_PRESIDENT,
-            RoleType.CENTRAL_OPERATING_TEAM_MEMBER,
-            RoleType.CENTRAL_EDUCATION_TEAM_MEMBER,
-        ).map { it.name }.toSet()
     }
 }

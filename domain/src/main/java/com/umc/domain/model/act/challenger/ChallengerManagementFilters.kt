@@ -29,6 +29,13 @@ data class ChallengerManagementFilters private constructor(
     }
 
     companion object {
+        /**
+         * 일반 멤버 목록에서 전 학교를 조회하는 사용자([canSearchAllSchools])의 범위. 지부·학교를 고를 수 있고 처음에는 전체다.
+         * 본인 학교만 보는 사용자는 학교를 data 계층이 고정하므로 이 범위를 만들지 않는다.
+         */
+        fun allSchools(gisu: GisuItem, organization: ChapterWithSchool): ChallengerManagementFilters =
+            ChallengerManagementFilters(gisu, organization, isOrganizationFixed = false)
+
         /** null은 권한이 없거나, 회장단의 해당 기수 학교–지부 연결이 없거나 모호한 경우다. */
         fun create(user: UserInfo, gisu: GisuItem, organization: ChapterWithSchool): ChallengerManagementFilters? =
             when (user.challengerManagementAccess(gisu.gisuId.toLong())) {

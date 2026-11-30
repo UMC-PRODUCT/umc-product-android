@@ -21,6 +21,13 @@ fun previewMainUnfocusedShot() {
 }
 
 @PreviewTest
+@Preview(showBackground = true, name = "전 학교 범위 지부 선택", widthDp = 400, heightDp = 900)
+@Composable
+fun PreviewAllSchoolsFiltersShot() {
+    PreviewAllSchoolsFilters()
+}
+
+@PreviewTest
 @Preview(showBackground = true, name = "Loading State", widthDp = 400, heightDp = 900)
 @Composable
 fun previewMainLoadingShot() {

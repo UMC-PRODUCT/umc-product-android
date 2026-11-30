@@ -3,12 +3,14 @@ package com.umc.presentation.act.admin.challenger
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,10 +38,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewScreenSizes
 import androidx.compose.ui.unit.dp
+import com.umc.component.component.LocalUToast
 import com.umc.component.component.USelectSheetContent
 import com.umc.component.component.UChip
 import com.umc.component.component.UText
 import com.umc.component.component.UTextField
+import com.umc.component.component.UToastOverlay
 import com.umc.component.theme.AppStrings
 import com.umc.component.theme.UmcTheme
 import com.umc.component.theme.UmcTypographyTokens.Body
@@ -51,6 +55,7 @@ import com.umc.component.theme.grey500
 import com.umc.component.theme.grey600
 import com.umc.component.theme.grey800
 import com.umc.component.theme.white
+import com.umc.domain.model.act.challenger.ChallengerManagementFilters
 import com.umc.domain.model.enums.UserPart
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -60,7 +65,10 @@ import com.umc.component.R as ComponentR
 
 data class AdminChallengerFilterOption(val id: Long, val label: String)
 
-/** 선택지와 고정 여부는 호출부에서 전달하며, 이 UI에서는 권한이나 서버 조회 범위를 판단하지 않는다. */
+/**
+ * 선택지와 고정 여부는 호출부에서 전달하며, 이 UI에서는 권한이나 서버 조회 범위를 판단하지 않는다.
+ * 어드민 상벌점 관리와 일반 멤버 목록이 함께 쓰고, 고정 칩은 칩 줄에 그리지 않는다.
+ */
 data class AdminChallengerFilterUi(
     val selectedOption: AdminChallengerFilterOption? = null,
     val options: ImmutableList<AdminChallengerFilterOption> = persistentListOf(),
@@ -187,14 +195,25 @@ internal fun AdminChallengerFilterBottomSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = grey600()) },
     ) {
-        AdminChallengerFilterSheetContent(
-            type = type,
-            filter = filter,
-            keyword = keyword,
-            onKeywordChanged = { keyword = it },
-            onSelected = onSelected,
-            modifier = Modifier.imePadding(),
-        )
+        Box(Modifier.fillMaxWidth()) {
+            AdminChallengerFilterSheetContent(
+                type = type,
+                filter = filter,
+                keyword = keyword,
+                onKeywordChanged = { keyword = it },
+                onSelected = onSelected,
+                modifier = Modifier.imePadding(),
+            )
+            // 시트는 별도 창이라 열린 동안 목록 갱신이 실패하면 앱 토스트가 가려지므로 시트 안에도 그린다
+            UToastOverlay(
+                controller = LocalUToast.current,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 24.dp),
+            )
+        }
     }
 }
 
@@ -384,27 +403,34 @@ internal fun ChallengerLongSchoolFilterPreview() {
     }
 }
 
-internal fun AdminChallengerUiState.filterUi(): AdminChallengerFiltersUi {
-    val context = searchFilters
-    val fixed = context?.isOrganizationFixed ?: true
-    val chapterOptions = context?.organization?.chapterList.orEmpty().filter {
-        !fixed || it.id.toLong() == context?.chapterId
+internal fun AdminChallengerUiState.filterUi(): AdminChallengerFiltersUi = searchFilters.toFiltersUi(
+    gisu = AdminChallengerFilterUi(
+        selectedOption = selectedGisu?.let { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") },
+        options = searchableGisus.map { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") }.toImmutableList(),
+        isFixed = searchableGisus.size <= 1,
+    ),
+)
+
+/**
+ * 조직 범위를 지부·학교 칩으로 바꾼다. 범위가 아직 없으면 두 칩을 고정 상태로 두고,
+ * 고정 범위는 고정값만 선택지로 넘겨 다른 지부·학교가 화면에 나오지 않게 한다.
+ */
+internal fun ChallengerManagementFilters?.toFiltersUi(gisu: AdminChallengerFilterUi): AdminChallengerFiltersUi {
+    val fixed = this?.isOrganizationFixed ?: true
+    val chapterOptions = this?.organization?.chapterList.orEmpty().filter {
+        !fixed || it.id.toLong() == this?.chapterId
     }.map {
         AdminChallengerFilterOption(it.id.toLong(), it.name)
     }.toImmutableList()
-    val schoolOptions = context?.availableSchools.orEmpty().filter {
-        !fixed || it.schoolId.toLong() == context?.schoolId
+    val schoolOptions = this?.availableSchools.orEmpty().filter {
+        !fixed || it.schoolId.toLong() == this?.schoolId
     }.map {
         AdminChallengerFilterOption(it.schoolId.toLong(), it.schoolName)
     }.toImmutableList()
     return AdminChallengerFiltersUi(
-        gisu = AdminChallengerFilterUi(
-            selectedOption = selectedGisu?.let { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") },
-            options = searchableGisus.map { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") }.toImmutableList(),
-            isFixed = searchableGisus.size <= 1,
-        ),
-        chapter = AdminChallengerFilterUi(chapterOptions.firstOrNull { it.id == context?.chapterId }, chapterOptions, fixed),
-        school = AdminChallengerFilterUi(schoolOptions.firstOrNull { it.id == context?.schoolId }, schoolOptions, fixed),
+        gisu = gisu,
+        chapter = AdminChallengerFilterUi(chapterOptions.firstOrNull { it.id == this?.chapterId }, chapterOptions, fixed),
+        school = AdminChallengerFilterUi(schoolOptions.firstOrNull { it.id == this?.schoolId }, schoolOptions, fixed),
     )
 }
 
