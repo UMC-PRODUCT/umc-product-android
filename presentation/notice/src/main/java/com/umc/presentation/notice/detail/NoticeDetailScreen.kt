@@ -52,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.umc.domain.model.enums.UserPart
 import com.umc.component.R
 import com.umc.component.component.LocalUToast
 import com.umc.component.component.UText
@@ -252,8 +253,8 @@ fun NoticeDetailScreen(
         ) {
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 수신 대상 태그 (목록 카드와 동일)
-            NoticeTags(target = detail.targetInfo)
+            // 필독·수신 대상 태그 (목록 카드와 동일)
+            NoticeTags(target = detail.targetInfo, mustRead = detail.mustRead)
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -624,7 +625,12 @@ internal fun NoticeDetailScreenPreview() {
                 id = 1L,
                 title = "[필독] 12기 활동 규정 안내",
                 content = "안녕하세요. 운영진입니다.\n[필독] 12기 활동 규정 안내에 대해 안내드립니다.\n\n자세한 내용은 첨부파일을 확인해주세요.\n문의사항은 운영진에게 연락 바랍니다.\n감사합니다.",
-                targetInfo = NoticeTarget(targetGisuId = 1),
+                mustRead = true,
+                targetInfo = NoticeTarget(
+                    targetGisuId = 1,
+                    targetChapterId = 1,
+                    targetParts = listOf(UserPart.WEB_PRODUCT_ENGINEER.serverValue),
+                ),
                 viewCount = 100,
                 createdAt = "2026-01-01T00:00:00Z",
                 vote = NoticeVote(
