@@ -43,6 +43,13 @@ fun PreviewMainErrorShot() {
 }
 
 @PreviewTest
+@Preview(showBackground = true, name = "선택 가능한 필터 없음", widthDp = 400, heightDp = 900)
+@Composable
+fun PreviewNoSelectableFiltersShot() {
+    PreviewNoSelectableFilters()
+}
+
+@PreviewTest
 @Preview(showBackground = true, name = "권한 확인 중", widthDp = 400, heightDp = 900)
 @Composable
 fun PreviewMainCheckingShot() {

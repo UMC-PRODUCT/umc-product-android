@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -53,6 +54,8 @@ class FirebaseMessageService : FirebaseMessagingService() {
         runBlocking {
             tokenSynchronizer.withActiveSession {
                 val route = CommunityNotification.parse(message.data)
+                val link = resolveNotificationLink(message.data, route?.uri()?.toString())
+                val notificationEventId = route?.eventId ?: NoticeNotification.parse(message.data)?.eventId
                 val debugLogging = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
                 if (debugLogging) {
                     val routingFields = message.data.filterKeys {
@@ -61,7 +64,7 @@ class FirebaseMessageService : FirebaseMessagingService() {
                     Log.d("log_fcm", "received keys=${message.data.keys.sorted()} routing=$routingFields " +
                         "parsedThread=${route?.threadId} activeThread=${ActiveCommunityThread.threadId}")
                 }
-                val eventId = route?.eventId ?: message.messageId
+                val eventId = notificationEventId ?: message.messageId
                 if (eventId != null) {
                     val prefs = getSharedPreferences("fcm_events", Context.MODE_PRIVATE)
                     synchronized(FirebaseMessageService::class.java) {
@@ -80,8 +83,8 @@ class FirebaseMessageService : FirebaseMessagingService() {
                     if (debugLogging) Log.d("log_fcm", "suppressed: active thread")
                     return@withActiveSession
                 }
-                if (debugLogging) Log.d("log_fcm", "notification requested: routePresent=${route != null}")
-                showNotification(title, body, route)
+                if (debugLogging) Log.d("log_fcm", "notification requested: routePresent=${link != null}")
+                showNotification(title, body, link, notificationEventId)
             }
         }
     }
@@ -106,7 +109,7 @@ class FirebaseMessageService : FirebaseMessagingService() {
     }
 
     //포그라운드에서 메시지 받았을 때 처리
-    private fun showNotification(title: String, body: String, route: CommunityNotification?) {
+    private fun showNotification(title: String, body: String, link: String?, eventId: String?) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val channelId = "umc_product_channel"
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -124,8 +127,8 @@ class FirebaseMessageService : FirebaseMessagingService() {
         val notificationId = UUID.randomUUID().toString()
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
             action = Intent.ACTION_VIEW
-            data = route?.uri()
-            route?.eventId?.let { putExtra("notificationEventId", it) }
+            data = link?.let(Uri::parse)
+            eventId?.let { putExtra("notificationEventId", it) }
             // Intent identity excludes extras. Each displayed notification needs its own identity.
             addCategory("$packageName.notification.$notificationId")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -135,7 +138,7 @@ class FirebaseMessageService : FirebaseMessagingService() {
         }
         // 알람 빌더 생성
         val builder = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.drawable.ic_app_store_logo) // 단색 알림 아이콘이 없어 UMC 로고를 임시로 쓴다
+            .setSmallIcon(R.drawable.ic_notification_small)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(contentIntent)
