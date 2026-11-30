@@ -345,13 +345,12 @@ private fun SearchBar(
             prevIconTint = grey400()
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
-
         AdminChallengerFilterBar(
             filters = filters,
             selectedPart = selectedPart,
             onPartFilterClick = onPartFilterClick,
             onFilterSelected = onFilterSelected,
+            modifier = Modifier.padding(top = 16.dp),
             partFilterEnabled = filtersEnabled,
         )
     }
@@ -604,6 +603,26 @@ internal fun PreviewMainError() {
                 manageAccess = AdminChallengerAccess.ALLOWED,
                 loadState = AdminChallengerLoadState.ERROR,
             )
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "선택 가능한 필터 없음")
+@Composable
+internal fun PreviewNoSelectableFilters() {
+    val gisu = com.umc.domain.model.organization.GisuItem(2, 12)
+    val state = AdminChallengerUiState(
+        manageAccess = AdminChallengerAccess.ALLOWED,
+        filterLoadState = AdminChallengerLoadState.ERROR,
+        loadState = AdminChallengerLoadState.ERROR,
+        searchableGisus = persistentListOf(gisu),
+        selectedGisu = gisu,
+    )
+    UmcTheme(darkTheme = false) {
+        AdminChallengerScreen(
+            uiState = state,
+            filters = state.filterUi(),
+            filtersEnabled = state.filtersReady,
         )
     }
 }
