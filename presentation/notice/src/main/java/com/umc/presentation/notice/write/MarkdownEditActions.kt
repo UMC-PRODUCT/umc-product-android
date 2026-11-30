@@ -38,9 +38,12 @@ object MarkdownEditActions {
     fun normalizeEditorInput(raw: String): String =
         raw.replace("\r\n", "\n").replace("\r", "\n").replace("\u200B", "")
 
-    /** 전송에서만 빈 서식·고아 태그를 제거한다. 리터럴 코드와 이스케이프는 보존한다. */
+    /**
+     * 전송 전 개행과 ZWS만 정규화한다.
+     * 마커의 생성 주체를 알 수 없으므로 빈 서식·공백 서식·고아 태그도 사용자 원문으로 보존한다.
+     */
     fun sanitizeForSubmit(raw: String): String =
-        MarkdownParser.removeEditorArtifacts(normalizeEditorInput(raw))
+        normalizeEditorInput(raw)
 
     /**
      * 에디터 입력 변화에 대한 통합 후처리기.

@@ -20,8 +20,8 @@ internal fun Regex.findUnescaped(text: String, from: Int = 0): MatchResult? {
 }
 
 // 백슬래시는 반드시 다음 문자와 함께 소비해야 닫는 마커로 되돌아가는 오파싱을 막는다.
-internal val MARKDOWN_CODE_REGEX = Regex("""`((?:\\.|[^\\`\n])+)`""")
-internal val MARKDOWN_LINK_REGEX = Regex("""\[((?:\\.|[^\\\]\n])+)\]\(((?:\\.|[^\\)\n])+)\)""")
+internal val MARKDOWN_CODE_REGEX = Regex("""`((?:\\.|[^\\`\n])++)`""")
+internal val MARKDOWN_LINK_REGEX = Regex("""\[((?:\\.|[^\\\]\n])++)\]\(((?:\\.|[^\\)\n])++)\)""")
 
 internal fun markdownCodeRanges(text: String): List<IntRange> {
     val ranges = mutableListOf<IntRange>()

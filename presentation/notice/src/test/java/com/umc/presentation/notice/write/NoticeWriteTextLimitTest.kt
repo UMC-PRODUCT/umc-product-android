@@ -24,6 +24,25 @@ class NoticeWriteTextLimitTest {
     )
 
     @Test
+    fun `빈 태그를 포함한 원문이 한도를 넘으면 등록을 차단한다`() {
+        val raw = "<u></u>" + "가".repeat(2_994)
+        val state = validState.withContent(TextFieldValue(raw))
+        assertTrue(state.preparedContent.length > 3_000)
+        assertTrue(state.hasSubmitContent)
+        assertFalse(state.isTextLengthValid)
+        assertFalse(state.enableRegister)
+    }
+
+    @Test
+    fun `한도 이내라도 숨긴 빈 서식만 남으면 등록을 차단한다`() {
+        val state = validState.withContent(TextFieldValue("<u></u>"))
+        assertTrue(state.isTextLengthValid)
+        assertFalse(state.hasSubmitContent)
+        assertFalse(state.enableRegister)
+        assertTrue(state.withContent(TextFieldValue("**본문**")).enableRegister)
+    }
+
+    @Test
     fun `생성 수정 재시도에서 제목 255자 본문 3000자를 허용한다`() {
         modes.forEach {
             assertTrue(it.isTextLengthValid)

@@ -71,7 +71,7 @@ internal object MarkdownParser {
 
     /** 블록으로 재해석하지 않고 인라인 본문이 실제 표시 문자를 가지는지 검사한다. */
     fun hasInlineContent(raw: String): Boolean =
-        plainRegion(raw, 0, raw.length, parseInline(raw, includeEmptyPairs = false)).isNotBlank()
+        plainRegion(raw, 0, raw.length, parseInline(raw)).isNotBlank()
 
     private fun plainRegion(raw: String, start: Int, end: Int, tokens: List<InlineToken>): String = buildString {
         var cursor = start
@@ -85,130 +85,6 @@ internal object MarkdownParser {
             cursor = token.end
         }
         append(unescapeMarkdownText(raw.substring(cursor, end)))
-    }
-
-    /** 코드·URL·이스케이프를 보존하고 에디터가 숨긴 빈 서식과 고아 태그만 저장에서 걷어낸다. */
-    fun removeEditorArtifacts(raw: String): String = raw.split('\n').joinToString("\n") { line ->
-        val cleaned = cleanRegion(line, 0, line.length, parseInline(line))
-        val escapeAt = newMarkdownBlockEscapeAt(line, cleaned)
-        if (escapeAt == null) cleaned else cleaned.replaceRange(escapeAt, escapeAt, "\\")
-    }
-
-    private fun cleanRegion(raw: String, start: Int, end: Int, tokens: List<InlineToken>): String {
-        val output = StringBuilder()
-        var cursor = start
-        var removed = false
-        for (token in tokens) {
-            val plain = removeOrphanTags(raw, cursor, token.start)
-            if (removed) output.replace(0, output.length, joinCleanBoundary(output.toString(), plain)) else output.append(plain)
-            removed = removed || raw.substring(cursor, token.start) != plain
-            val part = when {
-                token.kind == InlineTokenKind.CODE -> raw.substring(token.start, token.end)
-                token.kind.isEmptyPair -> ""
-                else -> {
-                    val inner = cleanRegion(raw, token.innerStart, token.innerEnd, token.children)
-                    if (inner.isBlank()) inner else wrapCleanToken(raw, token, inner)
-                }
-            }
-            if (removed && part.isNotEmpty()) {
-                output.replace(0, output.length, joinCleanBoundary(output.toString(), part))
-            } else output.append(part)
-            removed = part.isBlank()
-            cursor = token.end
-        }
-        val tail = removeOrphanTags(raw, cursor, end)
-        return if (removed) joinCleanBoundary(output.toString(), tail) else output.append(tail).toString()
-    }
-
-    private fun wrapCleanToken(raw: String, token: InlineToken, inner: String): String = buildString {
-        // 빈 자식 제거로 드러난 공백이 대칭 마커를 무효화하지 않도록 바깥으로 옮긴다.
-        val leading = if (token.kind.closingMarker != null) inner.takeWhile { it.isWhitespace() } else ""
-        val trailing = if (token.kind.closingMarker != null) inner.takeLastWhile { it.isWhitespace() } else ""
-        append(leading)
-        appendMarkdownBoundary(this, raw.substring(token.start, token.innerStart))
-        append(inner, leading.length, inner.length - trailing.length)
-        appendMarkdownBoundary(this, raw.substring(token.innerEnd, token.end))
-        append(trailing)
-    }
-
-    /** 제거된 아티팩트 양옆의 토큰만 살피며, 일반 본문은 다시 직렬화하지 않는다. */
-    private fun joinCleanBoundary(left: String, right: String): String {
-        val before = parseInline(left).lastOrNull()?.takeIf { it.end == left.length }
-        val after = parseInline(right).firstOrNull()?.takeIf { it.start == 0 }
-        if (before != null && after != null && before.kind != InlineTokenKind.CODE && after.kind != InlineTokenKind.CODE) {
-            val open = left.substring(before.start, before.innerStart)
-            val close = left.substring(before.innerEnd, before.end)
-            val same = open == right.substring(0, after.innerStart) && close == right.substring(after.innerEnd, after.end)
-            val bold = open.startsWith("**") && right.startsWith("**")
-            if (same || bold) {
-                fun inner(raw: String, token: InlineToken): String {
-                    val body = raw.substring(token.innerStart, token.innerEnd)
-                    return if (bold && !same && token.kind != InlineTokenKind.BOLD) "_${escapePlainUnderscores(body)}_" else body
-                }
-                val body = joinCleanBoundary(inner(left, before), inner(right, after))
-                val merged = if (same) wrapCleanToken(left, before, body) else "**$body**"
-                return left.substring(0, before.start) + merged + right.substring(after.end)
-            }
-            // 서로 다른 별표 서식이 맞닿을 때만 기울임 표기를 구분한다.
-            if (close.endsWith('*') && right.startsWith('*')) {
-                fun distinguish(raw: String, token: InlineToken): String = if (token.kind == InlineTokenKind.ITALIC_ASTERISK) {
-                    raw.substring(0, token.start) + "_${escapePlainUnderscores(raw.substring(token.innerStart, token.innerEnd))}_" + raw.substring(token.end)
-                } else raw
-                return distinguish(left, before) + distinguish(right, after)
-            }
-        }
-        fun escapeRun(text: String, from: Int, end: Int): String = buildString {
-            text.forEachIndexed { index, char ->
-                if (index in from until end && !isMarkdownEscaped(text, index)) append('\\')
-                append(char)
-            }
-        }
-        // 이미 존재하던 토큰 옆의 리터럴 마커는 그 토큰의 닫힘/열림과 합쳐지지 않게 한다.
-        if (before?.kind?.closingMarker != null && after == null && right.firstOrNull() == left.lastOrNull()) {
-            return left + escapeRun(right, 0, right.takeWhile { it == right.first() }.length)
-        }
-        if (after?.kind?.closingMarker != null && before == null && left.lastOrNull() == right.firstOrNull()) {
-            val from = left.length - left.takeLastWhile { it == left.last() }.length
-            return escapeRun(left, from, left.length) + right
-        }
-        val joined = left + right
-        val created = parseInline(joined).firstOrNull { it.start < left.length && it.end > left.length }
-        if (created != null) {
-            // 제거 경계에서 리터럴이 새 토큰이 된 경우에만 여는 마커를 보호한다.
-            val at = if (before != null || created.innerStart > left.length) left.length else created.start
-            return joined.replaceRange(at, at, "\\")
-        }
-        val escape = if (after != null && isMarkdownEscaped(left, left.length)) "\\" else ""
-        return left + escape + right
-    }
-
-    private fun escapePlainUnderscores(raw: String): String = buildString {
-        val tokens = parseInline(raw)
-        var tokenIndex = 0
-        // 자식 토큰의 마커·코드·URL은 그대로 두고 현재 문맥의 평문만 escape한다.
-        raw.forEachIndexed { index, char ->
-            while (tokenIndex < tokens.size && tokens[tokenIndex].end <= index) tokenIndex++
-            val inToken = tokenIndex < tokens.size && index >= tokens[tokenIndex].start
-            if (!inToken && char == '_' && !isMarkdownEscaped(raw, index)) append('\\')
-            append(char)
-        }
-    }
-
-    private fun removeOrphanTags(raw: String, start: Int, end: Int): String {
-        var output = ""
-        var cursor = start
-        var removed = false
-        MARKDOWN_TAG_MARKER.findAll(raw.substring(start, end)).forEach { match ->
-            val at = start + match.range.first
-            if (!isMarkdownEscaped(raw, at)) {
-                val plain = raw.substring(cursor, at)
-                output = if (removed) joinCleanBoundary(output, plain) else output + plain
-                cursor = start + match.range.last + 1
-                removed = true
-            }
-        }
-        val tail = raw.substring(cursor, end)
-        return if (removed) joinCleanBoundary(output, tail) else output + tail
     }
 
     /** 편집 모드에서 숨겨지는 escape인지 판별한다. 링크 URL의 escape는 화면에 남는다. */
@@ -294,9 +170,9 @@ internal enum class InlineTokenKind(
     EMPTY_BOLD(Regex("""\*{4}"""), isEmptyPair = true),
     CODE(MARKDOWN_CODE_REGEX),
     LINK(MARKDOWN_LINK_REGEX),
-    UNDERLINE(Regex("""<u>((?:\\.|[^\\\n])+?)</u>""")),
+    UNDERLINE(Regex("""<u>""")),
     STRIKETHROUGH(Regex("""~~"""), closingMarker = "~~"),
-    HIGHLIGHT(Regex("""<mark(?:\s+color="([^"]*)")?>((?:\\.|[^\\\n])+?)</mark>"""), innerGroup = 2),
+    HIGHLIGHT(Regex("""<mark(?:\s+color="([^"]*)")?>""")),
     BOLD_ITALIC_MIXED(Regex("""\*\*_"""), closingMarker = "_**"),
     BOLD_ITALIC_TRIPLE(Regex("""\*\*\*"""), closingMarker = "***"),
     BOLD(Regex("""\*\*"""), closingMarker = "**"),
@@ -325,6 +201,22 @@ internal enum class InlineTokenKind(
 
         if (isMarkdownEscaped(text, at)) return fail()
         val match = regex.matchAt(text, at) ?: return fail()
+        if (this == UNDERLINE || this == HIGHLIGHT) {
+            val closeTag = if (this == UNDERLINE) "</u>" else "</mark>"
+            val innerStart = at + match.value.length
+            var cursor = innerStart
+            // 긴 본문을 반복 정규식으로 매칭하면 JVM 스택을 소모하므로 순차 탐색한다.
+            while (cursor < text.length && text[cursor] != '\n') {
+                if (text[cursor] == '\\' && cursor + 1 < text.length) {
+                    cursor += 2
+                } else if (text.startsWith(closeTag, cursor)) {
+                    if (cursor == innerStart) return fail()
+                    return InlineToken(at, cursor + closeTag.length, match.value.length, closeTag.length,
+                        this, argument = if (this == HIGHLIGHT) match.groups[1]?.value else null)
+                } else cursor++
+            }
+            return fail()
+        }
         val close = closingMarker ?: return toToken(match) ?: fail()
         val open = match.value
         val innerStart = at + open.length
