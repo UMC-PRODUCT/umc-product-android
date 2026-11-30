@@ -138,7 +138,7 @@ class FirebaseMessageService : FirebaseMessagingService() {
         }
         // 알람 빌더 생성
         val builder = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.drawable.ic_app_store_logo) // 단색 알림 아이콘이 없어 UMC 로고를 임시로 쓴다
+            .setSmallIcon(R.drawable.ic_notification_small)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(contentIntent)

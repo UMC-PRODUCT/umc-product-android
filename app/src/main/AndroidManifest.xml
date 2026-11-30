@@ -60,6 +60,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.UMCProduct">
 
+        <!-- 서버 payload에 아이콘이 없으면 포그라운드와 같은 알림 전용 아이콘을 사용한다. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification_small" />
+
         <!--Firebase Analytics: prod flavor 만 수집한다(build.gradle.kts 의 ANALYTICS_COLLECTION_ENABLED)-->
         <meta-data
             android:name="firebase_analytics_collection_enabled"
