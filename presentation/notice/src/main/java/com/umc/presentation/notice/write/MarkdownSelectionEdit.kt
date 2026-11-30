@@ -18,9 +18,9 @@ internal fun editSelectedMarkdownStyle(
     while (start < end && raw[start].isWhitespace()) start++
     while (end > start && raw[end - 1].isWhitespace()) end--
     if (start == end) return value
-    // 표시 선택은 숨긴 백슬래시 뒤에서 시작한다. escape와 대상 문자를 함께 옮겨야 리터럴이 유지된다.
+    // 원문 선택이 escape와 대상 문자 사이에서 시작해도 두 문자를 함께 옮겨 리터럴을 유지한다.
     if (start > 0 && MarkdownParser.isHiddenEscapeAt(raw, start - 1)) start--
-    // 선택 끝이 다음 문자의 숨긴 escape 뒤로 매핑돼도 그 escape는 다음 문자에 남긴다.
+    // 원문 선택이 다음 문자의 escape 뒤에서 끝나면 그 escape는 대상 문자와 함께 남긴다.
     if (end > start && MarkdownParser.isHiddenEscapeAt(raw, end - 1)) end--
     val lineStart = raw.lastIndexOf('\n', start - 1) + 1
     val lineEnd = raw.indexOf('\n', end).let { if (it < 0) raw.length else it }

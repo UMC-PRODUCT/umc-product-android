@@ -361,7 +361,8 @@ class MarkdownVisualTransformation(
         var i = start
         while (i < end - 1) {
             if (raw[i] == '\\' && raw[i + 1] in MARKDOWN_ESCAPABLE_CHARS) {
-                hidden += HiddenRange(i, i + 1, mapAfter = true)
+                // 경계 커서는 escape 앞에 둬 입력·삭제가 백슬래시와 대상 문자를 분리하지 않게 한다.
+                hidden += HiddenRange(i, i + 1, mapAfter = false)
                 i += 2
             } else {
                 i++
@@ -379,7 +380,8 @@ class MarkdownVisualTransformation(
         var i = start
         while (i < end - 1) {
             if (raw[i] == '\\') {
-                hidden += HiddenRange(i, i + 1, mapAfter = true)
+                // 경계 커서는 escape 앞에 둬 입력·삭제가 백슬래시와 대상 문자를 분리하지 않게 한다.
+                hidden += HiddenRange(i, i + 1, mapAfter = false)
                 i += 2
             } else {
                 i++
