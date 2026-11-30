@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
-import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -101,27 +100,30 @@ internal fun AdminChallengerFilterBar(
         if (opened != null && !filters.forType(opened).isSelectable) openedFilter = null
     }
 
+    val selectableFilters = AdminChallengerFilterType.entries.filterNot { filters.forType(it).isFixed }
+    if (selectableFilters.isEmpty() && !partFilterEnabled) return
+
     Row(
         modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AdminChallengerFilterType.entries.forEach { type ->
+        selectableFilters.forEach { type ->
             val filter = filters.forType(type)
             if (filter.isHidden) return@forEach
             ChallengerFilterChip(
                 label = filter.selectedOption?.label ?: type.label,
                 isSelected = filter.selectedOption != null,
-                isFixed = filter.isFixed,
                 onClick = { openedFilter = type },
             )
         }
-        ChallengerFilterChip(
-            label = selectedPart?.label ?: AppStrings.COMMON_PART,
-            isSelected = selectedPart != null,
-            isFixed = !partFilterEnabled,
-            onClick = onPartFilterClick,
-        )
+        if (partFilterEnabled) {
+            ChallengerFilterChip(
+                label = selectedPart?.label ?: AppStrings.COMMON_PART,
+                isSelected = selectedPart != null,
+                onClick = onPartFilterClick,
+            )
+        }
     }
 
     openedFilter?.let { type ->
@@ -146,42 +148,35 @@ internal fun AdminChallengerFilterBar(
 private fun ChallengerFilterChip(
     label: String,
     isSelected: Boolean,
-    isFixed: Boolean,
     onClick: () -> Unit,
 ) {
-    val active = isSelected && !isFixed
-    // UChip을 수정하지 않고 고정 칩의 클릭 접근성 정보와 터치 효과만 호출부에서 제거한다.
     val chipModifier = Modifier.clearAndSetSemantics {
         text = AnnotatedString(label)
-        if (!isFixed) {
-            role = Role.Button
-            accessibilityClick {
-                onClick()
-                true
-            }
+        role = Role.Button
+        accessibilityClick {
+            onClick()
+            true
         }
     }
-    val rippleConfiguration = LocalRippleConfiguration.current
     CompositionLocalProvider(
-        LocalRippleConfiguration provides if (isFixed) null else rippleConfiguration,
         // Surface의 기본 최소 높이 대신 필터 디자인의 38dp 높이를 사용한다.
         LocalMinimumInteractiveComponentSize provides 0.dp,
     ) {
         UChip(
             text = label,
             modifier = chipModifier,
-            backgroundColor = if (active) grey800() else grey100(),
-            textColor = if (active) white() else grey500(),
+            backgroundColor = if (isSelected) grey800() else grey100(),
+            textColor = if (isSelected) white() else grey500(),
             textStyle = CalloutBold,
             minHeight = 38.dp,
             contentPadding = PaddingValues(
                 start = 16.dp,
-                end = if (isFixed) 16.dp else 12.dp,
+                end = 12.dp,
                 top = 6.dp,
                 bottom = 6.dp,
             ),
-            nextIcon = if (isFixed) null else ComponentR.drawable.ic_dropdown_down,
-            onClick = if (isFixed) null else onClick,
+            nextIcon = ComponentR.drawable.ic_dropdown_down,
+            onClick = onClick,
         )
     }
 }
