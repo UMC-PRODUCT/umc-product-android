@@ -39,13 +39,17 @@ sealed interface NormalChallengerFilterScope {
 internal val NormalChallengerFilterScope.organizationFilters: ChallengerManagementFilters?
     get() = (this as? NormalChallengerFilterScope.AllSchools)?.filters
 
+/** 전 학교 범위인데 조회할 활성 기수를 확인하지 못했다. 관리자 검색은 기수가 필수라 목록을 요청하지 않는다. */
+internal val NormalChallengerFilterScope.isMissingActiveGisu: Boolean
+    get() = this is NormalChallengerFilterScope.AllSchools && gisu == null
+
 /** 목록 조회에 직접 넣는 기수·지부·학교 조건. */
 internal data class ListCondition(val gisuId: Long?, val chapterId: Long?, val schoolId: Long?)
 
 /**
  * 지금 범위의 조회 조건. 마지막 목록 요청의 조건과 다르면 목록을 다시 받아야 한다.
  *
- * 전 학교 범위는 일반 검색에 기수를 생략하면 지난 기수까지 돌아오므로 활성 기수를 명시한다.
+ * 전 학교 범위는 관리자 검색으로 조회하며 기수가 필수라 활성 기수를 명시한다.
  * 본인 학교 범위는 data 계층이 본인 학교와 활성 기수로 고정하므로 조건을 넣지 않는다(null).
  */
 internal val NormalChallengerFilterScope.listCondition: ListCondition?

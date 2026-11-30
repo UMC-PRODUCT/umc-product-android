@@ -24,7 +24,6 @@ class ChallengerRepositoryImpl @Inject constructor(
 
     // 일반 챌린저·일정 검색의 범위. 최고 관리자·현재 기수 중앙운영사무국은 전 학교를 보고,
     // 나머지는 회원 검색에 본인 학교를 넣어 부른다.
-    // 본인 학교 범위에서는 학교를 바꿀 수 없으므로 호출부가 넘긴 학교·지부 조건을 쓰지 않는다.
     private suspend fun searchInScope(
         cursor: Long?,
         size: Int,
@@ -32,7 +31,6 @@ class ChallengerRepositoryImpl @Inject constructor(
         gisuId: Long? = null,
         part: String? = null,
         keyword: String? = null,
-        chapterId: Long? = null,
     ): ApiState<ChallengerCursorResponse> {
         val scope = when (val result = searchScopeProvider.current()) {
             is ApiState.Success -> result.data
@@ -42,17 +40,26 @@ class ChallengerRepositoryImpl @Inject constructor(
             ChallengerSearchScope.AllSchools -> challengerRemoteDataSource.getChallengerList(
                 cursor = cursor, size = size,
                 schoolId = schoolId, gisuId = gisuId,
-                part = part, keyword = keyword,
-                chapterId = chapterId,
-            )
-
-            is ChallengerSearchScope.OwnSchool -> challengerRemoteDataSource.searchMembers(
-                cursor = cursor, size = size,
-                schoolId = scope.schoolId, gisuId = gisuId ?: scope.activeGisuId,
                 part = part, keyword = keyword
             )
+
+            is ChallengerSearchScope.OwnSchool -> searchOwnSchool(scope, cursor, size, gisuId, part, keyword)
         }
     }
+
+    // 본인 학교 범위는 학교를 바꿀 수 없으므로 호출부가 넘긴 학교·지부 조건을 쓰지 않고 회원 검색에 본인 학교를 넣는다.
+    private suspend fun searchOwnSchool(
+        scope: ChallengerSearchScope.OwnSchool,
+        cursor: Long?,
+        size: Int,
+        gisuId: Long?,
+        part: String?,
+        keyword: String?,
+    ): ApiState<ChallengerCursorResponse> = challengerRemoteDataSource.searchMembers(
+        cursor = cursor, size = size,
+        schoolId = scope.schoolId, gisuId = gisuId ?: scope.activeGisuId,
+        part = part, keyword = keyword
+    )
     override suspend fun getChallengerInfo(id: Long): ApiState<ChallengerInfoDialogModel> {
         return challengerRemoteDataSource.getChallengerDetail(id).map {
             it.toModel()
@@ -90,18 +97,34 @@ class ChallengerRepositoryImpl @Inject constructor(
         }
     }
 
+    // 활동 탭 일반 모드 멤버 목록.
+    // 전 학교 범위는 선택 기수의 권한을 서버가 검사하는 관리자 검색을 쓴다. 일반 검색은 챌린저 기록이 없는
+    // 최고 관리자를 거부하고, 기수를 생략하면 지난 기수까지 돌려주므로 쓰지 않는다. 관리자 검색은 기수가 필수다.
     override suspend fun getChallengerList(
         cursor: Long?, size: Int,
         schoolId: Long?, gisuId: Long?,
         keyword: String?, part: String?,
         chapterId: Long?,
     ): ApiState<ChallengerList> {
-        return searchInScope(
-            cursor = cursor, size = size,
-            schoolId = schoolId, gisuId = gisuId,
-            keyword = keyword, part = part,
-            chapterId = chapterId,
-        ).map { it.toModel() }
+        val scope = when (val result = searchScopeProvider.current()) {
+            is ApiState.Success -> result.data
+            is ApiState.Fail -> return result
+        }
+        val response = when (scope) {
+            ChallengerSearchScope.AllSchools -> {
+                if (gisuId == null || gisuId <= 0) {
+                    return ApiState.Fail(FailState(code = "GISU_REQUIRED", message = "조회할 기수를 확인하지 못했어요. 다시 시도해 주세요."))
+                }
+                challengerRemoteDataSource.getAdminChallengerList(
+                    cursor = cursor, size = size,
+                    schoolId = schoolId, chapterId = chapterId, gisuId = gisuId,
+                    part = part, keyword = keyword,
+                )
+            }
+
+            is ChallengerSearchScope.OwnSchool -> searchOwnSchool(scope, cursor, size, gisuId, part, keyword)
+        }
+        return response.map { it.toModel() }
     }
 
     override suspend fun getAdminChallengerList(

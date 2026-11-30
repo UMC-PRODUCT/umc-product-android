@@ -20,7 +20,6 @@ interface ChallengerRemoteDataSource {
         name: String? = null,
         nickname: String? = null,
         keyword: String? = null,
-        chapterId: Long? = null,
     ): ApiState<ChallengerCursorResponse>
 
     /** 운영진 목록 전용 조회. 선택 기수와 조직 조건의 권한은 서버의 관리자 검색에서 검사한다. */

@@ -74,6 +74,16 @@ class NormalChallengerFilterUiTest {
         assertNull(NormalChallengerFilterScope.Unavailable.listCondition)
     }
 
+    @Test fun `전 학교 범위에서 활성 기수를 모를 때만 목록 요청을 막는다`() {
+        // 관리자 검색은 기수가 필수라, 기수 없이 전 학교를 요청하지 않는다.
+        assertTrue(NormalChallengerFilterScope.AllSchools(gisu = null).isMissingActiveGisu)
+        assertFalse(NormalChallengerFilterScope.AllSchools(gisu).isMissingActiveGisu)
+        // 본인 학교 범위는 data 계층이 활성 기수를 채우므로 막지 않는다.
+        assertFalse(NormalChallengerFilterScope.OwnSchool.isMissingActiveGisu)
+        assertFalse(NormalChallengerFilterScope.Loading.isMissingActiveGisu)
+        assertFalse(NormalChallengerFilterScope.Unavailable.isMissingActiveGisu)
+    }
+
     @Test fun `프로필의 활성 기수는 값이 올바를 때만 쓴다`() {
         fun user(info: CurrentGisuMemberInfo?) = UserInfo(id = 1, schoolId = 10, currentGisuMemberInfo = info)
         assertEquals(

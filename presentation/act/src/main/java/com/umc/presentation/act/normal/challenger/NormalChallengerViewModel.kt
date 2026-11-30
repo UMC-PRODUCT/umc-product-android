@@ -180,6 +180,17 @@ class NormalChallengerViewModel @Inject constructor(
         challengerListJob?.cancel()
         hasRequestedList = true
         requestedCondition = condition
+        // 전 학교 범위는 관리자 검색이라 기수가 필수다. 활성 기수를 확인하지 못했으면 요청하지 않고 다시 시도를 안내한다.
+        if (uiState.value.filterScope.isMissingActiveGisu) {
+            updateState {
+                copy(
+                    loadState = NormalChallengerLoadState.ERROR,
+                    sections = persistentListOf(),
+                    loadErrorMessage = AppStrings.STUDY_SCHEDULE_GISU_LOAD_ERROR,
+                )
+            }
+            return
+        }
         challengerListJob = viewModelScope.launch {
             if (debounce) delay(300)
             // 이전 검색 결과가 로딩·오류 화면 뒤에 남지 않도록 비운다. 조용한 갱신(탭 재진입)은 목록을 그대로 둔다.
@@ -224,7 +235,8 @@ class NormalChallengerViewModel @Inject constructor(
     /**
      * 파트를 고르지 않으면 part 를 보내지 않는다. 서버가 part 를 주면 그 파트 행만 돌려주므로
      * 파트가 없는 챌린저(회장·부회장 등)는 part 없이 조회해야 목록에 나온다.
-     * 기수·지부·학교는 전 학교 범위에서만 보내고([listCondition]), 본인 학교 범위는 data 계층이 본인 학교와 활성 기수로 고정한다.
+     * 기수·지부·학교는 전 학교 범위에서만 보내고([listCondition], data 계층이 관리자 검색으로 조회),
+     * 본인 학교 범위는 data 계층이 본인 학교와 활성 기수로 고정한다.
      */
     private suspend fun fetchChallengers(
         keyword: String?,
