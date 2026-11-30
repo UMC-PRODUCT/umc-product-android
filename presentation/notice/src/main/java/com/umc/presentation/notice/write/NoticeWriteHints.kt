@@ -45,7 +45,8 @@ internal fun resolveNoticeBoardHint(state: NoticeWriteUiState): String? = when {
     state.targetGisuId != null && state.authorityGisuId != null &&
         state.targetGisuId > 0 && state.authorityGisuId > 0 &&
         state.targetGisuId != state.authorityGisuId &&
-        state.selectedCategory?.type != WriteCategoryType.ALL_GISU && BoardChipType.PART in state.boardChips ->
+        state.selectedCategory?.type != WriteCategoryType.ALL_GISU && BoardChipType.PART in state.boardChips &&
+        !(state.selectedCategory?.type == WriteCategoryType.GISU && state.challengerPermission.canSelectPastPart) ->
         AppStrings.NOTICE_WRITE_PAST_PART_HINT
     state.writerRole == NoticeWriterRole.SCHOOL_PART_LEADER ||
         state.writerRole == NoticeWriterRole.SCHOOL_ETC_ADMIN -> AppStrings.NOTICE_WRITE_PART_REQUIRED

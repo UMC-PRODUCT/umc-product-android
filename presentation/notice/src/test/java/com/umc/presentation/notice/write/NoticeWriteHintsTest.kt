@@ -24,7 +24,7 @@ class NoticeWriteHintsTest {
     private fun state(role: NoticeWriterRole, category: WriteCategoryType) = NoticeWriteUiState(
         writerRole = role,
         selectedCategory = WriteCategory(category, category.name),
-        targetGisuId = 120, authorityGisuId = 120,
+        targetGisuId = 120, authorityGisuId = 120, organizationGisuId = 120,
         availableGisus = persistentListOf(GisuItem(120, 12), GisuItem(90, 9)),
         schoolList = persistentListOf(school), chapterList = persistentListOf(chapter),
         writerSchoolId = 7, writerSchoolName = school.schoolName,
@@ -129,10 +129,16 @@ class NoticeWriteHintsTest {
                 boardHint = AppStrings.NOTICE_WRITE_GISU_CLASS_HINT,
             )
             assertHint("9기 · UMC 전체 · 챌린저 대상", past)
-            assertEquals(AppStrings.NOTICE_WRITE_PAST_PART_HINT, resolveNoticeBoardHint(past))
-            assertNull(formatNoticeRecipientHint(past.copy(isAllSelected = false, selectedPart = UserPart.PLAN)))
+            val partState = past.copy(isAllSelected = false, selectedPart = UserPart.PLAN)
+            if (role == NoticeWriterRole.SUPER_ADMIN) {
+                assertEquals(AppStrings.NOTICE_WRITE_PAST_PART_HINT, resolveNoticeBoardHint(past))
+                assertNull(formatNoticeRecipientHint(partState))
+            } else {
+                assertEquals(AppStrings.NOTICE_WRITE_GISU_CLASS_HINT, resolveNoticeBoardHint(past))
+                assertHint("9기 · UMC 전체 · 챌린저 · ${UserPart.PLAN.label} 대상", partState)
+            }
         }
-        val adminPast = state(NoticeWriterRole.SUPER_ADMIN, WriteCategoryType.GISU).copy(targetGisuId = 90)
+        val adminPast = state(NoticeWriterRole.SUPER_ADMIN, WriteCategoryType.GISU).copy(targetGisuId = 90, organizationGisuId = 90)
         assertHint("9기 · 담당 지부 · 챌린저 대상", adminPast.copy(selectedChapter = chapter))
         assertHint("9기 · 중앙대학교 · 챌린저 대상", adminPast.copy(selectedSchool = school))
         assertHint("9기 · UMC 전체 · 학교 회장단 대상",

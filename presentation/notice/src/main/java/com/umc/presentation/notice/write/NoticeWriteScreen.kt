@@ -105,6 +105,8 @@ import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.enums.WriteCategoryType
 import com.umc.domain.model.notice.NoticeImageAttachment
 import com.umc.domain.model.notice.WriteCategory
+import com.umc.domain.model.organization.Chapter
+import com.umc.domain.model.school.SchoolInfo
 import com.umc.domain.model.organization.GisuItem
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -308,12 +310,13 @@ fun NoticeWriteRoute(
                 }
 
                 WriteSheetType.PART -> {
-                    val parts = UserPart.selectable
+                    val sourceGisuId = uiState.targetGisuId
+                    val parts = uiState.selectableParts
                     USelectSheetContent(
                         title = AppStrings.NOTICE_BOTTOMSHEET_TITLE,
                         items = parts.map { it.label }.toImmutableList(),
                         onSelect = { index ->
-                            parts.getOrNull(index)?.let(viewModel::onSelectPart)
+                            parts.getOrNull(index)?.let { viewModel.onSelectPart(it, sourceGisuId) }
                             sheetType = null
                         },
                     )
@@ -1384,4 +1387,60 @@ internal fun NoticeOrganizationEmptyPreview() {
         title = AppStrings.NOTICE_WRITE_CHAPTER_SELECT,
         items = persistentListOf(), isLoaded = true, emptyText = AppStrings.NOTICE_WRITE_NO_CHAPTERS,
     )
+}
+
+
+private fun centralChallengerPreviewState(
+    role: NoticeWriterRole,
+    operating: Boolean = false,
+    type: WriteCategoryType = WriteCategoryType.GISU,
+    gisuId: Int = 12,
+): NoticeWriteUiState {
+    val state = NoticeWriteUiState(
+        writerRole = role, isCentralOperatingMember = operating,
+        availableGisus = persistentListOf(GisuItem(12, 12), GisuItem(9, 9)),
+        authorityGisuId = 12, targetGisuId = gisuId, organizationGisuId = gisuId,
+        chapterList = persistentListOf(Chapter(5, "담당 지부")),
+        schoolList = persistentListOf(SchoolInfo(7, "중앙대학교")),
+    )
+    val categories = createCategories(role, state.availableGisus, gisuId,
+        challengerPermission = state.challengerPermission)
+    val (chips, hint) = createBoardChips(role, type, challengerPermission = state.challengerPermission)
+    return state.copy(
+        availableCategories = categories.toImmutableList(),
+        selectedCategory = categories.first { it.type == type },
+        boardChips = chips.toImmutableList(), boardHint = hint,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteCentralSchoolPartPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(NoticeWriterRole.CENTRAL_CORE).let {
+        it.copy(selectedSchool = it.schoolList.first(), selectedPart = UserPart.WEB_PRODUCT_ENGINEER)
+    })
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteOperatingPastPartPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(
+        NoticeWriterRole.CENTRAL_STAFF, operating = true, gisuId = 9,
+    ).let { it.copy(selectedChapter = it.chapterList.first(), selectedPart = UserPart.PLAN) })
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteEducationChallengerPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(
+        NoticeWriterRole.CENTRAL_STAFF,
+    ).copy(selectedPart = UserPart.PLAN))
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteOperatingAllGisuPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(
+        NoticeWriterRole.CENTRAL_STAFF, operating = true, type = WriteCategoryType.ALL_GISU,
+    ))
 }

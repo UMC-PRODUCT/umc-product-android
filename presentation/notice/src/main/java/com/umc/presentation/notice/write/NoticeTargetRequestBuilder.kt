@@ -2,7 +2,6 @@ package com.umc.presentation.notice.write
 
 import com.umc.domain.model.enums.NoticeTab
 import com.umc.domain.model.enums.NoticeWriterRole
-import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.enums.WriteCategoryType
 import com.umc.domain.model.request.notice.NoticeTargetRequest
 
@@ -21,7 +20,7 @@ internal fun buildNoticeTargetRequest(state: NoticeWriteUiState): NoticeTargetRe
         category == WriteCategoryType.SCHOOL_CORE && state.canWriteAsSchoolCore
     ) NoticeWriterRole.SCHOOL_CORE else writerRole
 
-    if (state.selectedPart != null && state.selectedPart !in UserPart.selectable) return null
+    if (state.selectedPart != null && state.selectedPart !in state.selectableParts) return null
     if (state.selectedChapter != null && state.chapterList.none { it.id == state.selectedChapter.id }) return null
     if (state.selectedSchool != null && state.schoolList.none { it.schoolId == state.selectedSchool.schoolId }) return null
     val part = state.selectedPart?.name
@@ -30,7 +29,7 @@ internal fun buildNoticeTargetRequest(state: NoticeWriteUiState): NoticeTargetRe
 
     if (category == WriteCategoryType.ALL_GISU) {
         // 전체 기수 공지에는 기수와 조직 필터를 함께 지정할 수 없다.
-        if (role != NoticeWriterRole.SUPER_ADMIN && role != NoticeWriterRole.CENTRAL_CORE) return null
+        if (!state.challengerPermission.canWriteAllGisu) return null
         if (state.selectedChapter != null || state.selectedSchool != null || part != null ||
             state.isStaffSelected || state.isAllSelected) return null
         return NoticeTargetRequest(null, null, null, emptyList(), NoticeTab.CHALLENGER.value)
@@ -38,12 +37,12 @@ internal fun buildNoticeTargetRequest(state: NoticeWriteUiState): NoticeTargetRe
 
     val gisuId = state.targetGisuId?.takeIf { it > 0 } ?: return null
     if (state.availableGisus.none { it.gisuId == gisuId }) return null
-    if (noticeTargetGisuId(role, category, gisuId, state.authorityGisuId) != gisuId) return null
-    // 활성 기수가 확인되지 않으면 파트 발행 범위를 판단할 수 없다.
-    if (part != null && gisuId != state.authorityGisuId) return null
-    // 일반 운영진은 권한을 부여받은 기수에만 발행할 수 있다.
-    if (role != NoticeWriterRole.SUPER_ADMIN && role != NoticeWriterRole.CENTRAL_CORE &&
-        gisuId != state.authorityGisuId) return null
+    if (noticeTargetGisuId(role, category, gisuId, state.authorityGisuId, state.challengerPermission) != gisuId) return null
+    // 확대된 중앙 권한의 특정 기수 공지만 과거 기수 파트를 허용한다.
+    if (part != null && gisuId != state.authorityGisuId &&
+        !(category == WriteCategoryType.GISU && state.challengerPermission.canSelectPastPart)) return null
+    if (allowedNoticeTargetGisus(role, state.availableGisus, state.authorityGisuId, category,
+            state.challengerPermission).none { it.gisuId == gisuId }) return null
 
     return when (role) {
         NoticeWriterRole.SUPER_ADMIN, NoticeWriterRole.CENTRAL_CORE, NoticeWriterRole.CENTRAL_STAFF ->
@@ -53,7 +52,7 @@ internal fun buildNoticeTargetRequest(state: NoticeWriteUiState): NoticeTargetRe
     }
 }
 
-/** 중앙 권한의 카테고리별 대상을 만든다. 지부·학교 지정은 Super Admin의 기수 공지에만 허용한다. */
+/** 챌린저 조직 선택 확대와 운영진 카테고리의 기존 제한을 분리한다. */
 private fun NoticeWriteUiState.centralTarget(
     role: NoticeWriterRole,
     category: WriteCategoryType,
@@ -63,8 +62,11 @@ private fun NoticeWriteUiState.centralTarget(
 ): NoticeTargetRequest? {
     return when (category) {
         WriteCategoryType.GISU -> {
+            if (isStaffSelected) return null
+            if (selectedChapter != null && selectedChapter.id <= 0) return null
+            if ((selectedChapter != null || selectedSchool != null) && organizationGisuId != gisuId) return null
             if (!isAllSelected && part == null && selectedChapter == null && selectedSchool == null) return null
-            if (role != NoticeWriterRole.SUPER_ADMIN && (selectedChapter != null || selectedSchool != null)) return null
+            if (!challengerPermission.canSelectOrganization && (selectedChapter != null || selectedSchool != null)) return null
             if (selectedChapter != null && selectedSchool != null) return null
             NoticeTargetRequest(
                 targetGisuId = gisuId,

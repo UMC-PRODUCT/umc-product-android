@@ -1,11 +1,23 @@
 package com.umc.presentation.notice.write
 
 import com.umc.component.theme.AppStrings
+import com.umc.domain.model.notice.NoticeChallengerWritePermission
 import com.umc.domain.model.notice.WriteCategory
 import com.umc.domain.model.organization.GisuItem
+import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.enums.BoardChipType
 import com.umc.domain.model.enums.NoticeWriterRole
 import com.umc.domain.model.enums.WriteCategoryType
+
+internal fun selectNoticePart(
+    state: NoticeWriteUiState,
+    part: UserPart,
+    sourceGisuId: Int? = state.targetGisuId,
+): NoticeWriteUiState {
+    if (state.isTargetLocked || !state.canSelectPart || state.targetGisuId != sourceGisuId ||
+        part !in state.selectableParts) return state
+    return state.copy(selectedPart = part, isAllSelected = false)
+}
 
 internal fun toggleNoticeStaffSelection(state: NoticeWriteUiState): NoticeWriteUiState {
     if (state.isTargetLocked || BoardChipType.STAFF !in state.boardChips) return state
@@ -26,7 +38,11 @@ internal fun noticeTargetGisuId(
     category: WriteCategoryType?,
     targetGisuId: Int?,
     authorityGisuId: Int?,
-): Int? = if (role == NoticeWriterRole.CENTRAL_CORE && isNoticeStaffCategory(category)) {
+    challengerPermission: NoticeChallengerWritePermission = NoticeChallengerWritePermission.of(role),
+): Int? = if ((role == NoticeWriterRole.CENTRAL_CORE ||
+        (role == NoticeWriterRole.CENTRAL_STAFF && challengerPermission.canSelectOtherGisu)) &&
+    isNoticeStaffCategory(category)
+) {
     authorityGisuId
 } else targetGisuId
 
@@ -36,9 +52,10 @@ internal fun createCategories(
     gisus: List<GisuItem>,
     targetGisuId: Int?,
     canWriteAsSchoolCore: Boolean = false,
+    challengerPermission: NoticeChallengerWritePermission = NoticeChallengerWritePermission.of(writerRole),
 ): List<WriteCategory> {
     val generation = gisus.firstOrNull { it.gisuId == targetGisuId }?.generation?.toLong()
-    return createCategoriesForGeneration(writerRole, generation, canWriteAsSchoolCore)
+    return createCategoriesForGeneration(writerRole, generation, canWriteAsSchoolCore, challengerPermission)
 }
 
 /** 작성자 권한별 공지 카테고리 목록. 선택한 대상 기수의 존재 여부로 특정 기수 항목을 제한한다. */
@@ -46,6 +63,7 @@ internal fun createCategoriesForGeneration(
     writerRole: NoticeWriterRole,
     currentGeneration: Long?,
     canWriteAsSchoolCore: Boolean = false,
+    challengerPermission: NoticeChallengerWritePermission = NoticeChallengerWritePermission.of(writerRole),
 ): List<WriteCategory> {
     return when (writerRole) {
         NoticeWriterRole.SUPER_ADMIN, NoticeWriterRole.CENTRAL_CORE -> buildList {
@@ -61,6 +79,7 @@ internal fun createCategoriesForGeneration(
         // 중앙운영진 대상(CENTRAL_MEMBER) 공지는 서버가 총괄단에게만 허용한다.
         NoticeWriterRole.CENTRAL_STAFF ->
             listOfNotNull(
+                if (challengerPermission.canWriteAllGisu) WriteCategory(WriteCategoryType.ALL_GISU, AppStrings.NOTICE_WRITE_ALL_GISU) else null,
                 if (currentGeneration != null) WriteCategory(WriteCategoryType.GISU, AppStrings.NOTICE_WRITE_SPECIFIC_GISU) else null,
                 WriteCategory(WriteCategoryType.SCHOOL_CORE, AppStrings.NOTICE_WRITE_CATEGORY_SCHOOL_CORE),
                 WriteCategory(WriteCategoryType.SCHOOL_PART_LEADER, AppStrings.NOTICE_WRITE_CATEGORY_PART_LEADER),
@@ -94,6 +113,7 @@ internal fun createBoardChips(
     writerRole: NoticeWriterRole,
     categoryType: WriteCategoryType,
     canWriteAsSchoolCore: Boolean = false,
+    challengerPermission: NoticeChallengerWritePermission = NoticeChallengerWritePermission.of(writerRole),
 ): Pair<List<BoardChipType>, String?> {
     return if (writerRole == NoticeWriterRole.SUPER_ADMIN) {
         when (categoryType) {
@@ -112,7 +132,9 @@ internal fun createBoardChips(
     } else {
         when (writerRole) {
             NoticeWriterRole.CENTRAL_CORE, NoticeWriterRole.CENTRAL_STAFF -> when (categoryType) {
-                WriteCategoryType.GISU -> listOf(BoardChipType.ALL, BoardChipType.PART) to null
+                WriteCategoryType.GISU -> if (challengerPermission.canSelectOrganization) listOf(
+                    BoardChipType.ALL, BoardChipType.CHAPTER, BoardChipType.SCHOOL, BoardChipType.PART,
+                ) to AppStrings.NOTICE_WRITE_GISU_CLASS_HINT else listOf(BoardChipType.ALL, BoardChipType.PART) to null
                 // 중앙운영진 카테고리는 대상 칩 없이 CENTRAL_MEMBER로 발행한다.
                 WriteCategoryType.SCHOOL_PART_LEADER -> emptyList<BoardChipType>() to null
                 else -> emptyList<BoardChipType>() to null
@@ -149,16 +171,20 @@ internal fun createBoardChips(
 internal fun selectNoticeCategory(categories: List<WriteCategory>, previous: WriteCategory?): WriteCategory? =
     categories.firstOrNull { it.type == previous?.type } ?: categories.firstOrNull()
 
-/** Super Admin·총괄단 외에는 권한을 부여받은 기수만 작성 대상으로 허용한다. */
+/** 다른 기수 선택 확대는 챌린저 공지에만 적용하고 운영진 공지의 활성 기수 제한을 유지한다. */
 internal fun allowedNoticeTargetGisus(
     writerRole: NoticeWriterRole,
     gisus: List<GisuItem>,
     authorityGisuId: Int?,
     category: WriteCategoryType? = null,
+    challengerPermission: NoticeChallengerWritePermission = NoticeChallengerWritePermission.of(writerRole),
 ): List<GisuItem> = when (writerRole) {
     NoticeWriterRole.SUPER_ADMIN -> gisus
     NoticeWriterRole.CENTRAL_CORE -> if (isNoticeStaffCategory(category)) {
         gisus.filter { it.gisuId == authorityGisuId }
     } else gisus
+    NoticeWriterRole.CENTRAL_STAFF -> if (challengerPermission.canSelectOtherGisu && !isNoticeStaffCategory(category)) {
+        gisus
+    } else gisus.filter { it.gisuId == authorityGisuId }
     else -> gisus.filter { it.gisuId == authorityGisuId }
 }

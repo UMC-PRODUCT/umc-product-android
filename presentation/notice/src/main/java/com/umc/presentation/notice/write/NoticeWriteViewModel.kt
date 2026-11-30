@@ -16,6 +16,7 @@ import com.umc.domain.model.enums.WriteCategoryType
 import com.umc.domain.model.notice.NoticeImageAttachment
 import com.umc.domain.model.notice.NoticeVote
 import com.umc.domain.model.notice.NoticeVoteForm
+import com.umc.domain.model.notice.NoticeChallengerWritePermission
 import com.umc.domain.model.notice.WriteCategory
 import com.umc.domain.model.UDomainFormat
 import com.umc.domain.model.UserInfo
@@ -197,12 +198,12 @@ class NoticeWriteViewModel @Inject constructor(
             hasSelectedTargetGisu = false
             hasSelectedCategory = false
         }
-        val writerRole = transition.state.writerRole ?: run {
+        if (transition.state.writerRole == null) {
             loadTargetOrganization(null)
             return
         }
         loadTargetOrganization(transition.state.targetGisuId)
-        if (writerRole == NoticeWriterRole.SUPER_ADMIN || writerRole == NoticeWriterRole.CENTRAL_CORE) {
+        if (transition.state.challengerPermission.canSelectOtherGisu) {
             loadTargetGisus(activeGisuId)
         }
     }
@@ -236,8 +237,7 @@ class NoticeWriteViewModel @Inject constructor(
     fun onOpenCategorySelector() {
         if (uiState.value.isTargetLocked) return
         loadActiveGisu()
-        if (uiState.value.writerRole == NoticeWriterRole.SUPER_ADMIN ||
-            uiState.value.writerRole == NoticeWriterRole.CENTRAL_CORE) {
+        if (uiState.value.challengerPermission.canSelectOtherGisu) {
             loadTargetGisus(resolvedAuthorityGisuId)
         }
     }
@@ -361,11 +361,8 @@ class NoticeWriteViewModel @Inject constructor(
         }
     }
 
-    fun onSelectPart(part: UserPart) {
-        updateState {
-            if (isTargetLocked || !canSelectPart || part !in UserPart.selectable) return@updateState this
-            copy(selectedPart = part, isAllSelected = false)
-        }
+    fun onSelectPart(part: UserPart, sourceGisuId: Int? = uiState.value.targetGisuId) {
+        updateState { selectNoticePart(this, part, sourceGisuId) }
     }
 
     fun onTitleChanged(title: String) {
@@ -747,6 +744,7 @@ class NoticeWriteViewModel @Inject constructor(
 
 data class NoticeWriteUiState(
     val writerRole: NoticeWriterRole? = null,
+    val isCentralOperatingMember: Boolean = false,
     val canWriteAsSchoolCore: Boolean = false,
     val availableCategories: ImmutableList<WriteCategory> = persistentListOf(),
     val selectedCategory: WriteCategory? = null,
@@ -779,7 +777,7 @@ data class NoticeWriteUiState(
     val vote: NoticeVoteForm? = null,
     /** 서버 활성 기수의 작성 권한과 별개로 선택한 공지 대상 기수 ID */
     val targetGisuId: Int? = null,
-    /** 작성 권한을 부여받은 기수. Super Admin·총괄단 외에는 이 기수에만 발행한다. */
+    /** 작성 권한을 확인한 활성 기수. 대상 기수 선택과 구분한다. */
     val authorityGisuId: Int? = null,
     /** 프로필 폴백과 구분하는 서버 활성 기수의 확정 여부. */
     val isAuthorityGisuConfirmed: Boolean = false,
@@ -798,18 +796,22 @@ data class NoticeWriteUiState(
     val isEditMode: Boolean = false,
     val editNoticeId: Long = 0L,
 ) : UiState {
+    val challengerPermission: NoticeChallengerWritePermission
+        get() = NoticeChallengerWritePermission.of(writerRole, isCentralOperatingMember)
+
     val isOrganizationLoaded: Boolean
         get() = targetGisuId != null && targetGisuId == organizationGisuId
 
     // 화면 선택지와 선택 처리에서 같은 권한 정책을 사용한다. 권한이 없으면 선택지를 제공하지 않는다.
     val selectableTargetGisus: ImmutableList<GisuItem>
         get() = writerRole?.let { role ->
-            allowedNoticeTargetGisus(role, availableGisus, authorityGisuId, selectedCategory?.type).toImmutableList()
+            allowedNoticeTargetGisus(role, availableGisus, authorityGisuId, selectedCategory?.type, challengerPermission).toImmutableList()
         } ?: persistentListOf()
 
     // 전체 기수 공지는 특정 기수를 지정하지 않는다. 그 외에는 기수 간 발행 권한이 있는 역할만 선택기를 표시한다.
     val showTargetGisuSelector: Boolean
-        get() = (writerRole == NoticeWriterRole.SUPER_ADMIN || writerRole == NoticeWriterRole.CENTRAL_CORE) &&
+        get() = (writerRole == NoticeWriterRole.SUPER_ADMIN || writerRole == NoticeWriterRole.CENTRAL_CORE ||
+                (challengerPermission.canSelectOtherGisu && !isNoticeStaffCategory(selectedCategory?.type))) &&
                 selectedCategory?.type != WriteCategoryType.ALL_GISU
 
     val categoryHint: String?
@@ -818,9 +820,20 @@ data class NoticeWriteUiState(
     val displayBoardHint: String?
         get() = resolveNoticeBoardHint(this)
 
+    /** 기수 ID가 아닌 대상 기수 번호로 파트 체계를 결정한다. 미확인 기수에는 선택지를 제공하지 않는다. */
+    val selectableParts: List<UserPart>
+        get() {
+            if (selectedCategory?.type == WriteCategoryType.ALL_GISU) return emptyList()
+            val generation = availableGisus.firstOrNull { it.gisuId == targetGisuId }
+                ?.generation?.takeIf { it > 0 } ?: return emptyList()
+            return UserPart.filtersOf(generation)
+        }
+
     val canSelectPart: Boolean
-        get() = targetGisuId != null && targetGisuId == authorityGisuId &&
-            !isStaffSelected && BoardChipType.PART in boardChips
+        get() = targetGisuId != null &&
+            (targetGisuId == authorityGisuId ||
+                (selectedCategory?.type == WriteCategoryType.GISU && challengerPermission.canSelectPastPart)) &&
+            !isStaffSelected && BoardChipType.PART in boardChips && selectableParts.isNotEmpty()
 
     val visibleBoardChips: List<BoardChipType>
         get() = boardChips.filter { it != BoardChipType.PART || canSelectPart }
