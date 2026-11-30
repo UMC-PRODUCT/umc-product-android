@@ -97,9 +97,10 @@ class ChallengerRepositoryImpl @Inject constructor(
         }
     }
 
-    // 활동 탭 일반 모드 멤버 목록.
-    // 전 학교 범위는 선택 기수의 권한을 서버가 검사하는 관리자 검색을 쓴다. 일반 검색은 챌린저 기록이 없는
-    // 최고 관리자를 거부하고, 기수를 생략하면 지난 기수까지 돌려주므로 쓰지 않는다. 관리자 검색은 기수가 필수다.
+    // 활동 탭 일반 모드 멤버 목록. 두 범위 모두 기수가 필수다.
+    // - 전 학교 범위: 선택 기수의 권한을 서버가 검사하는 관리자 검색. 일반 검색은 챌린저 기록이 없는 최고 관리자를 거부한다.
+    // - 본인 학교 범위: v2 일반 검색에 본인 학교와 활성 기수를 넣는다. 서버는 학교·기수를 강제하지 않아서
+    //   학교를 빼면 전 학교가, 기수를 빼면 지난 기수까지 섞여 오므로 둘 다 반드시 보낸다.
     override suspend fun getChallengerList(
         cursor: Long?, size: Int,
         schoolId: Long?, gisuId: Long?,
@@ -112,9 +113,7 @@ class ChallengerRepositoryImpl @Inject constructor(
         }
         val response = when (scope) {
             ChallengerSearchScope.AllSchools -> {
-                if (gisuId == null || gisuId <= 0) {
-                    return ApiState.Fail(FailState(code = "GISU_REQUIRED", message = "조회할 기수를 확인하지 못했어요. 다시 시도해 주세요."))
-                }
+                if (gisuId == null || gisuId <= 0) return gisuRequired()
                 challengerRemoteDataSource.getAdminChallengerList(
                     cursor = cursor, size = size,
                     schoolId = schoolId, chapterId = chapterId, gisuId = gisuId,
@@ -122,10 +121,21 @@ class ChallengerRepositoryImpl @Inject constructor(
                 )
             }
 
-            is ChallengerSearchScope.OwnSchool -> searchOwnSchool(scope, cursor, size, gisuId, part, keyword)
+            is ChallengerSearchScope.OwnSchool -> {
+                val activeGisuId = gisuId ?: scope.activeGisuId
+                if (activeGisuId == null || activeGisuId <= 0) return gisuRequired()
+                challengerRemoteDataSource.getChallengerList(
+                    cursor = cursor, size = size,
+                    schoolId = scope.schoolId, gisuId = activeGisuId,
+                    part = part, keyword = keyword,
+                )
+            }
         }
         return response.map { it.toModel() }
     }
+
+    private fun gisuRequired(): ApiState.Fail =
+        ApiState.Fail(FailState(code = "GISU_REQUIRED", message = "조회할 기수를 확인하지 못했어요. 다시 시도해 주세요."))
 
     override suspend fun getAdminChallengerList(
         cursor: Long?, size: Int,

@@ -78,7 +78,7 @@ class NormalChallengerFilterUiTest {
         // 관리자 검색은 기수가 필수라, 기수 없이 전 학교를 요청하지 않는다.
         assertTrue(NormalChallengerFilterScope.AllSchools(gisu = null).isMissingActiveGisu)
         assertFalse(NormalChallengerFilterScope.AllSchools(gisu).isMissingActiveGisu)
-        // 본인 학교 범위는 data 계층이 활성 기수를 채우므로 막지 않는다.
+        // 본인 학교 범위는 data 계층이 활성 기수를 채우고, 모르면 data 계층이 요청하지 않고 실패로 돌린다.
         assertFalse(NormalChallengerFilterScope.OwnSchool.isMissingActiveGisu)
         assertFalse(NormalChallengerFilterScope.Loading.isMissingActiveGisu)
         assertFalse(NormalChallengerFilterScope.Unavailable.isMissingActiveGisu)
