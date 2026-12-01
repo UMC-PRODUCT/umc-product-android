@@ -3,19 +3,20 @@ package com.umc.presentation.act.admin.challenger
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
-import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -37,10 +38,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewScreenSizes
 import androidx.compose.ui.unit.dp
+import com.umc.component.component.LocalUToast
 import com.umc.component.component.USelectSheetContent
 import com.umc.component.component.UChip
 import com.umc.component.component.UText
 import com.umc.component.component.UTextField
+import com.umc.component.component.UToastOverlay
 import com.umc.component.theme.AppStrings
 import com.umc.component.theme.UmcTheme
 import com.umc.component.theme.UmcTypographyTokens.Body
@@ -52,6 +55,7 @@ import com.umc.component.theme.grey500
 import com.umc.component.theme.grey600
 import com.umc.component.theme.grey800
 import com.umc.component.theme.white
+import com.umc.domain.model.act.challenger.ChallengerManagementFilters
 import com.umc.domain.model.enums.UserPart
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -61,7 +65,10 @@ import com.umc.component.R as ComponentR
 
 data class AdminChallengerFilterOption(val id: Long, val label: String)
 
-/** 선택지와 고정 여부는 호출부에서 전달하며, 이 UI에서는 권한이나 서버 조회 범위를 판단하지 않는다. */
+/**
+ * 선택지와 고정 여부는 호출부에서 전달하며, 이 UI에서는 권한이나 서버 조회 범위를 판단하지 않는다.
+ * 어드민 상벌점 관리와 일반 멤버 목록이 함께 쓰고, 고정 칩은 칩 줄에 그리지 않는다.
+ */
 data class AdminChallengerFilterUi(
     val selectedOption: AdminChallengerFilterOption? = null,
     val options: ImmutableList<AdminChallengerFilterOption> = persistentListOf(),
@@ -92,26 +99,29 @@ internal fun AdminChallengerFilterBar(
         if (opened != null && filters.forType(opened).isFixed) openedFilter = null
     }
 
+    val selectableFilters = AdminChallengerFilterType.entries.filterNot { filters.forType(it).isFixed }
+    if (selectableFilters.isEmpty() && !partFilterEnabled) return
+
     Row(
         modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AdminChallengerFilterType.entries.forEach { type ->
+        selectableFilters.forEach { type ->
             val filter = filters.forType(type)
             ChallengerFilterChip(
                 label = filter.selectedOption?.label ?: type.label,
                 isSelected = filter.selectedOption != null,
-                isFixed = filter.isFixed,
                 onClick = { openedFilter = type },
             )
         }
-        ChallengerFilterChip(
-            label = selectedPart?.label ?: AppStrings.COMMON_PART,
-            isSelected = selectedPart != null,
-            isFixed = !partFilterEnabled,
-            onClick = onPartFilterClick,
-        )
+        if (partFilterEnabled) {
+            ChallengerFilterChip(
+                label = selectedPart?.label ?: AppStrings.COMMON_PART,
+                isSelected = selectedPart != null,
+                onClick = onPartFilterClick,
+            )
+        }
     }
 
     openedFilter?.let { type ->
@@ -136,42 +146,35 @@ internal fun AdminChallengerFilterBar(
 private fun ChallengerFilterChip(
     label: String,
     isSelected: Boolean,
-    isFixed: Boolean,
     onClick: () -> Unit,
 ) {
-    val active = isSelected && !isFixed
-    // UChip을 수정하지 않고 고정 칩의 클릭 접근성 정보와 터치 효과만 호출부에서 제거한다.
     val chipModifier = Modifier.clearAndSetSemantics {
         text = AnnotatedString(label)
-        if (!isFixed) {
-            role = Role.Button
-            accessibilityClick {
-                onClick()
-                true
-            }
+        role = Role.Button
+        accessibilityClick {
+            onClick()
+            true
         }
     }
-    val rippleConfiguration = LocalRippleConfiguration.current
     CompositionLocalProvider(
-        LocalRippleConfiguration provides if (isFixed) null else rippleConfiguration,
         // Surface의 기본 최소 높이 대신 필터 디자인의 38dp 높이를 사용한다.
         LocalMinimumInteractiveComponentSize provides 0.dp,
     ) {
         UChip(
             text = label,
             modifier = chipModifier,
-            backgroundColor = if (active) grey800() else grey100(),
-            textColor = if (active) white() else grey500(),
+            backgroundColor = if (isSelected) grey800() else grey100(),
+            textColor = if (isSelected) white() else grey500(),
             textStyle = CalloutBold,
             minHeight = 38.dp,
             contentPadding = PaddingValues(
                 start = 16.dp,
-                end = if (isFixed) 16.dp else 12.dp,
+                end = 12.dp,
                 top = 6.dp,
                 bottom = 6.dp,
             ),
-            nextIcon = if (isFixed) null else ComponentR.drawable.ic_dropdown_down,
-            onClick = if (isFixed) null else onClick,
+            nextIcon = ComponentR.drawable.ic_dropdown_down,
+            onClick = onClick,
         )
     }
 }
@@ -192,14 +195,25 @@ internal fun AdminChallengerFilterBottomSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { BottomSheetDefaults.DragHandle(color = grey600()) },
     ) {
-        AdminChallengerFilterSheetContent(
-            type = type,
-            filter = filter,
-            keyword = keyword,
-            onKeywordChanged = { keyword = it },
-            onSelected = onSelected,
-            modifier = Modifier.imePadding(),
-        )
+        Box(Modifier.fillMaxWidth()) {
+            AdminChallengerFilterSheetContent(
+                type = type,
+                filter = filter,
+                keyword = keyword,
+                onKeywordChanged = { keyword = it },
+                onSelected = onSelected,
+                modifier = Modifier.imePadding(),
+            )
+            // 시트는 별도 창이라 열린 동안 목록 갱신이 실패하면 앱 토스트가 가려지므로 시트 안에도 그린다
+            UToastOverlay(
+                controller = LocalUToast.current,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 24.dp),
+            )
+        }
     }
 }
 
@@ -280,7 +294,7 @@ private val AdminChallengerFilterType.title: String
 @Preview(showBackground = true, widthDp = 412, name = "필터 선택형")
 @PreviewScreenSizes
 @Composable
-private fun ChallengerSelectableFiltersPreview() {
+internal fun ChallengerSelectableFiltersPreview() {
     var filters by remember {
         mutableStateOf(
             AdminChallengerFiltersUi(
@@ -317,7 +331,7 @@ private fun ChallengerSelectableFiltersPreview() {
 
 @Preview(showBackground = true, widthDp = 412, name = "필터 고정형")
 @Composable
-private fun ChallengerFixedFiltersPreview() {
+internal fun ChallengerFixedFiltersPreview() {
     UmcTheme {
         AdminChallengerFilterBar(
             filters = AdminChallengerFiltersUi(
@@ -335,7 +349,7 @@ private fun ChallengerFixedFiltersPreview() {
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 560, name = "학교 선택")
 @Composable
-private fun ChallengerSchoolFilterPreview() {
+internal fun ChallengerSchoolFilterPreview() {
     var keyword by rememberSaveable { mutableStateOf("") }
     UmcTheme {
         AdminChallengerFilterSheetContent(
@@ -360,7 +374,7 @@ private val previewSchoolFilter = AdminChallengerFilterUi(
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 560, name = "학교 검색 결과 없음")
 @Composable
-private fun ChallengerSchoolFilterEmptyPreview() {
+internal fun ChallengerSchoolFilterEmptyPreview() {
     UmcTheme {
         AdminChallengerFilterSheetContent(
             type = AdminChallengerFilterType.SCHOOL,
@@ -374,7 +388,7 @@ private fun ChallengerSchoolFilterEmptyPreview() {
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 840, name = "학교 선택 긴 목록")
 @Composable
-private fun ChallengerLongSchoolFilterPreview() {
+internal fun ChallengerLongSchoolFilterPreview() {
     UmcTheme {
         AdminChallengerFilterBottomSheet(
             type = AdminChallengerFilterType.SCHOOL,
@@ -389,27 +403,34 @@ private fun ChallengerLongSchoolFilterPreview() {
     }
 }
 
-internal fun AdminChallengerUiState.filterUi(): AdminChallengerFiltersUi {
-    val context = searchFilters
-    val fixed = context?.isOrganizationFixed ?: true
-    val chapterOptions = context?.organization?.chapterList.orEmpty().filter {
-        !fixed || it.id.toLong() == context?.chapterId
+internal fun AdminChallengerUiState.filterUi(): AdminChallengerFiltersUi = searchFilters.toFiltersUi(
+    gisu = AdminChallengerFilterUi(
+        selectedOption = selectedGisu?.let { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") },
+        options = searchableGisus.map { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") }.toImmutableList(),
+        isFixed = searchableGisus.size <= 1,
+    ),
+)
+
+/**
+ * 조직 범위를 지부·학교 칩으로 바꾼다. 범위가 아직 없으면 두 칩을 고정 상태로 두고,
+ * 고정 범위는 고정값만 선택지로 넘겨 다른 지부·학교가 화면에 나오지 않게 한다.
+ */
+internal fun ChallengerManagementFilters?.toFiltersUi(gisu: AdminChallengerFilterUi): AdminChallengerFiltersUi {
+    val fixed = this?.isOrganizationFixed ?: true
+    val chapterOptions = this?.organization?.chapterList.orEmpty().filter {
+        !fixed || it.id.toLong() == this?.chapterId
     }.map {
         AdminChallengerFilterOption(it.id.toLong(), it.name)
     }.toImmutableList()
-    val schoolOptions = context?.availableSchools.orEmpty().filter {
-        !fixed || it.schoolId.toLong() == context?.schoolId
+    val schoolOptions = this?.availableSchools.orEmpty().filter {
+        !fixed || it.schoolId.toLong() == this?.schoolId
     }.map {
         AdminChallengerFilterOption(it.schoolId.toLong(), it.schoolName)
     }.toImmutableList()
     return AdminChallengerFiltersUi(
-        gisu = AdminChallengerFilterUi(
-            selectedOption = selectedGisu?.let { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") },
-            options = searchableGisus.map { AdminChallengerFilterOption(it.gisuId.toLong(), "${it.generation}기") }.toImmutableList(),
-            isFixed = searchableGisus.size <= 1,
-        ),
-        chapter = AdminChallengerFilterUi(chapterOptions.firstOrNull { it.id == context?.chapterId }, chapterOptions, fixed),
-        school = AdminChallengerFilterUi(schoolOptions.firstOrNull { it.id == context?.schoolId }, schoolOptions, fixed),
+        gisu = gisu,
+        chapter = AdminChallengerFilterUi(chapterOptions.firstOrNull { it.id == this?.chapterId }, chapterOptions, fixed),
+        school = AdminChallengerFilterUi(schoolOptions.firstOrNull { it.id == this?.schoolId }, schoolOptions, fixed),
     )
 }
 

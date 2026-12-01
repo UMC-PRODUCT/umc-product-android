@@ -9,21 +9,23 @@ import com.umc.component.base.UiEvent
 import com.umc.component.base.UiState
 import com.umc.component.theme.AppStrings
 import com.umc.domain.model.enums.BoardChipType
-import com.umc.domain.model.enums.NoticeTab
 import com.umc.domain.model.enums.NoticeWriterRole
 import com.umc.domain.model.enums.UploadFileCategory
-import com.umc.domain.model.enums.UserChallengerRole
 import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.enums.WriteCategoryType
 import com.umc.domain.model.notice.NoticeImageAttachment
+import com.umc.domain.model.notice.NoticeVote
 import com.umc.domain.model.notice.NoticeVoteForm
+import com.umc.domain.model.notice.NoticeChallengerWritePermission
 import com.umc.domain.model.notice.WriteCategory
+import com.umc.domain.model.UDomainFormat
+import com.umc.domain.model.UserInfo
 import com.umc.domain.model.organization.Chapter
 import com.umc.domain.model.request.notice.NoticeCreateRequest
-import com.umc.domain.model.request.notice.NoticeTargetRequest
 import com.umc.domain.model.request.notice.NoticeUpdateRequest
 import com.umc.domain.model.request.notice.NoticeVoteRequest
 import com.umc.domain.model.school.SchoolInfo
+import com.umc.domain.model.organization.GisuItem
 import com.umc.domain.usecase.ai.CheckAiFeatureStatusUseCase
 import com.umc.domain.usecase.ai.RefineNoticeMarkdownUseCase
 import com.umc.domain.usecase.ai.SummarizeNoticeMarkdownUseCase
@@ -36,21 +38,25 @@ import com.umc.domain.usecase.notice.DeleteNoticeVoteUseCase
 import com.umc.domain.usecase.notice.UpdateNoticeImagesUseCase
 import com.umc.domain.usecase.notice.GetNoticeDetailUseCase
 import com.umc.domain.usecase.notice.UpdateNoticeUseCase
-import com.umc.domain.usecase.organization.GetChapterListUseCase
-import com.umc.domain.usecase.school.GetAllSchoolUseCase
+import com.umc.domain.usecase.organization.GetChapterWithSchoolUseCase
+import com.umc.domain.usecase.organization.GetSearchGisusUseCase
+import com.umc.domain.usecase.organization.GetActiveGisuUseCase
 import com.umc.domain.usecase.storage.UploadFileUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
 class NoticeWriteViewModel @Inject constructor(
     private val getUserInfoUseCase: GetUserInfoUseCase,
-    private val getChapterListUseCase: GetChapterListUseCase,
-    private val getAllSchoolUseCase: GetAllSchoolUseCase,
+    private val getChapterWithSchoolUseCase: GetChapterWithSchoolUseCase,
+    private val getSearchGisusUseCase: GetSearchGisusUseCase,
+    private val getActiveGisuUseCase: GetActiveGisuUseCase,
     private val createNoticeUseCase: CreateNoticeUseCase,
     private val updateNoticeUseCase: UpdateNoticeUseCase,
     private val getNoticeDetailUseCase: GetNoticeDetailUseCase,
@@ -66,16 +72,28 @@ class NoticeWriteViewModel @Inject constructor(
 ) : BaseViewModel<NoticeWriteUiState, NoticeWriteEvent>(
     NoticeWriteUiState(),
 ) {
+    private var isLoadingActiveGisu = false
+    private var isLoadingTargetGisus = false
+    private var hasLoadedTargetGisus = false
+    private var cachedUserInfo: UserInfo? = null
+    private var serverActiveGisu: GisuItem? = null
+    private var resolvedAuthorityGisuId: Long? = null
+    private var hasSelectedTargetGisu = false
+    private var hasSelectedCategory = false
+    private var loadingOrganizationGisuId: Int? = null
+    private var loadedOrganizationGisuId: Int? = null
+    private var organizationRequestToken = 0
 
     companion object {
+        const val MAX_TITLE_LENGTH = 255
+        const val MAX_CONTENT_LENGTH = 3_000
         const val MAX_IMAGE_COUNT = 10
         const val MAX_VOTE_OPTION_COUNT = 5
     }
 
     init {
         loadWriterRole()
-        loadChapterList()
-        loadSchoolList()
+        loadActiveGisu()
         checkAiAvailability()
     }
 
@@ -93,23 +111,13 @@ class NoticeWriteViewModel @Inject constructor(
         resultResponse(
             response = getNoticeDetailUseCase(noticeId),
             successCallback = { detail ->
-                val serverVote = detail.vote?.let { vote ->
-                    NoticeVoteForm(
-                        title = vote.title,
-                        options = vote.options.map { it.content },
-                        isAnonymous = vote.isAnonymous,
-                        allowMultipleChoice = vote.allowMultipleChoice,
-                        startsAt = vote.startsAt.takeIf { it.isNotBlank() },
-                        endsAt = vote.endsAtExclusive.takeIf { it.isNotBlank() },
-                    )
-                }
+                val serverVote = detail.vote?.toVoteForm()
                 val linkText = detail.links
                     .sortedBy { it.displayOrder }
                     .joinToString(", ") { it.url }
                 updateState {
                     copy(
                         title = detail.title,
-                        content = TextFieldValue(detail.content),
                         isLinkVisible = linkText.isNotBlank(),
                         linkText = linkText,
                         // 이미지 교체(PATCH)에는 이미지 행 id가 아니라 서버가 준 fileId를 보내야 한다.
@@ -127,162 +135,186 @@ class NoticeWriteViewModel @Inject constructor(
                         serverVote = serverVote,
                         // 필독 여부를 들고 있지 않으면 수정 저장 시 고정이 풀린다
                         mustRead = detail.mustRead,
-                    )
+                    ).withContent(TextFieldValue(MarkdownEditActions.normalizeEditorInput(detail.content)))
                 }
             },
             errorCallback = {
-                emitEvent(NoticeWriteEvent.ShowError(it.message))
+                emitEvent(NoticeWriteEvent.ShowError(it.message.ifBlank { AppStrings.NOTICE_DETAIL_LOAD_FAIL }))
             },
         )
     }
 
-    /** 작성자 권한을 계산하고 권한별 카테고리 목록 구성. 권한에 맞는 카테고리가 기본 선택됨 */
+    /** 활성 기수의 작성 권한으로 카테고리를 구성한다. 기존 선택이 없거나 유효하지 않으면 첫 항목을 선택한다. */
     private fun loadWriterRole() = viewModelScope.launch {
         getUserInfoUseCase().collect { userInfo ->
-            // 활성 기수. 서버가 내려주는 현재 기수 정보를 우선 쓰고, 없으면 최신 챌린저 기록으로 폴백
-            val currentRecord = userInfo.challengerRecords.maxByOrNull { it.gisu }
-            val activeGisuId = userInfo.currentGisuMemberInfo?.gisuId ?: currentRecord?.gisuId
-            val activeGeneration = userInfo.currentGisuMemberInfo?.generation ?: currentRecord?.gisu
+            cachedUserInfo = userInfo
+            applyUserInfo(userInfo)
+        }
+    }
 
-            // 공지 작성 권한은 반드시 "이번 기수"의 역할로만 판단한다.
-            // roles는 전 기수 이력이 평탄화된 목록이라, 거르지 않으면 지난 기수 운영진이
-            // 이번 기수 운영진 공지를 발행할 수 있다
-            val currentRoles = userInfo.roles
-                .filter { activeGisuId == null || it.gisuId == activeGisuId }
-                .map { UserChallengerRole.from(it.roleType) }
-            val writerRole = NoticeWriterRole.from(currentRoles) ?: return@collect
-
-            val categories = createCategories(writerRole, activeGeneration)
-
-            updateState {
-                copy(
-                    writerRole = writerRole,
-                    availableCategories = categories.toImmutableList(),
-                    activeGisuId = activeGisuId?.toInt(),
-                    writerSchoolId = userInfo.schoolId.takeIf { it > 0 }?.toInt(),
+    private fun loadActiveGisu() {
+        if (serverActiveGisu != null || isLoadingActiveGisu) return
+        isLoadingActiveGisu = true
+        viewModelScope.launch {
+            try {
+                val response = getActiveGisuUseCase()
+                currentCoroutineContext().ensureActive()
+                resultResponse(
+                    response = response,
+                    successCallback = { gisu ->
+                        serverActiveGisu = gisu.takeIf { it.gisuId > 0 }
+                        cachedUserInfo?.let(::applyUserInfo)
+                    },
+                    errorCallback = { fail -> emitEvent(NoticeWriteEvent.ShowError(fail.message)) },
                 )
-            }
-
-            // 권한에 맞는 첫 카테고리 자동 선택 (최고 관리자는 전체 기수).
-            // 유저 정보 재수집 시 사용자가 바꾼 선택을 덮어쓰지 않도록 최초 1회만
-            if (uiState.value.selectedCategory == null) {
-                categories.firstOrNull()?.let { onSelectCategory(it) }
+            } finally {
+                isLoadingActiveGisu = false
             }
         }
     }
 
-    /** 작성자 권한별 선택 가능한 공지 카테고리 목록 */
-    private fun createCategories(
-        writerRole: NoticeWriterRole,
-        currentGeneration: Long?,
-    ): List<WriteCategory> {
-        return when (writerRole) {
-            NoticeWriterRole.SUPER_ADMIN -> buildList {
-                add(WriteCategory(WriteCategoryType.ALL_GISU, AppStrings.NOTICE_WRITE_ALL_GISU))
-                currentGeneration?.let {
-                    add(WriteCategory(WriteCategoryType.GISU, AppStrings.COMMON_GENERATION_FORMAT.format(it)))
-                }
-                add(WriteCategory(WriteCategoryType.CENTRAL_STAFF, AppStrings.NOTICE_WRITE_CATEGORY_CENTRAL))
-                add(WriteCategory(WriteCategoryType.SCHOOL_CORE, AppStrings.NOTICE_WRITE_CATEGORY_SCHOOL_CORE))
-                add(WriteCategory(WriteCategoryType.SCHOOL_PART_LEADER, AppStrings.NOTICE_WRITE_CATEGORY_PART_LEADER))
-            }
+    private fun updateTarget(
+        transform: (NoticeWriteUiState) -> NoticeWriteTargetTransition,
+    ): NoticeWriteTargetTransition {
+        lateinit var transition: NoticeWriteTargetTransition
+        updateState {
+            // CAS 재시도에서도 순수 계산만 반복하고, 부수 효과는 최종 결과로 한 번만 실행한다.
+            transform(this).also { transition = it }.state
+        }
+        return transition
+    }
 
-            NoticeWriterRole.CENTRAL_STAFF ->
-                listOf(WriteCategory(WriteCategoryType.CENTRAL_STAFF, AppStrings.NOTICE_WRITE_CATEGORY_CENTRAL))
-
-            // 지부장 보류 (NoticeWriterRole.CHAPTER_PRESIDENT 주석 참고)
-            // NoticeWriterRole.CHAPTER_PRESIDENT ->
-            //     listOf(WriteCategory(WriteCategoryType.CHAPTER_PRESIDENT, AppStrings.NOTICE_WRITE_CATEGORY_CHAPTER))
-
-            NoticeWriterRole.SCHOOL_CORE ->
-                listOf(WriteCategory(WriteCategoryType.SCHOOL_CORE, AppStrings.NOTICE_WRITE_CATEGORY_SCHOOL_CORE))
-
-            NoticeWriterRole.SCHOOL_PART_LEADER ->
-                listOf(WriteCategory(WriteCategoryType.SCHOOL_PART_LEADER, AppStrings.NOTICE_WRITE_CATEGORY_PART_LEADER))
+    private fun applyUserInfo(userInfo: UserInfo) {
+        val activeGisu = serverActiveGisu
+        val activeGisuId = activeGisu?.gisuId?.toLong() ?: userInfo.currentGisuMemberInfo?.gisuId
+        val selectedGisu = hasSelectedTargetGisu
+        val selectedCategory = hasSelectedCategory
+        val transition = updateTarget { state ->
+            applyProfileTarget(state, userInfo, activeGisu, selectedGisu, selectedCategory)
+        }
+        resolvedAuthorityGisuId = activeGisuId
+        if (transition.resetUserSelection) {
+            hasSelectedTargetGisu = false
+            hasSelectedCategory = false
+        }
+        if (transition.state.writerRole == null) {
+            loadTargetOrganization(null)
+            return
+        }
+        loadTargetOrganization(transition.state.targetGisuId)
+        if (transition.state.challengerPermission.canSelectOtherGisu) {
+            loadTargetGisus(activeGisuId)
         }
     }
 
-    /**
-     * (작성자 권한, 카테고리) 조합별 게시판 분류 칩 구성.
-     * 최고 관리자는 카테고리에 따라, 그 외 권한은 자기 권한에 따라 분류가 달라짐
-     */
-    private fun createBoardChips(
-        writerRole: NoticeWriterRole,
-        categoryType: WriteCategoryType,
-    ): Pair<List<BoardChipType>, String?> {
-        return if (writerRole == NoticeWriterRole.SUPER_ADMIN) {
-            when (categoryType) {
-                // 기수 카테고리: 지부/학교/파트 (지부·학교 동시 선택 불가)
-                WriteCategoryType.GISU -> listOf(
-                    BoardChipType.CHAPTER, BoardChipType.SCHOOL, BoardChipType.PART
-                ) to AppStrings.NOTICE_WRITE_GISU_CLASS_HINT
-
-                WriteCategoryType.SCHOOL_PART_LEADER -> listOf(BoardChipType.PART) to null
-
-                else -> emptyList<BoardChipType>() to null
-            }
-        } else {
-            when (writerRole) {
-                NoticeWriterRole.CENTRAL_STAFF -> listOf(
-                    BoardChipType.ALL, BoardChipType.STAFF, BoardChipType.PART, BoardChipType.CHAPTER
-                ) to AppStrings.NOTICE_WRITE_CLASS_HINT
-
-                // 지부장 보류 (NoticeWriterRole.CHAPTER_PRESIDENT 주석 참고)
-                // NoticeWriterRole.CHAPTER_PRESIDENT -> listOf(
-                //     BoardChipType.ALL, BoardChipType.STAFF, BoardChipType.PART, BoardChipType.SCHOOL
-                // ) to AppStrings.NOTICE_WRITE_CLASS_HINT
-
-                NoticeWriterRole.SCHOOL_CORE -> listOf(
-                    BoardChipType.ALL, BoardChipType.STAFF, BoardChipType.PART
-                ) to AppStrings.NOTICE_WRITE_CLASS_HINT
-
-                // 파트장은 자기 학교 안에서만 공지할 수 있으므로 학교 선택을 주지 않는다.
-                // 학교 목록은 전체 학교라, 칩을 열어주면 남의 학교를 대상으로 지정할 수 있다
-                NoticeWriterRole.SCHOOL_PART_LEADER -> listOf(
-                    BoardChipType.PART
-                ) to AppStrings.NOTICE_WRITE_CLASS_HINT
-
-                NoticeWriterRole.SUPER_ADMIN -> emptyList<BoardChipType>() to null
+    private fun loadTargetGisus(preferredGisuId: Long?) {
+        // 프로필과 활성 기수 응답이 연달아 와도 기수 목록 요청은 한 번만 시작한다.
+        if (isLoadingTargetGisus || hasLoadedTargetGisus) return
+        isLoadingTargetGisus = true
+        viewModelScope.launch {
+            try {
+                val response = getSearchGisusUseCase()
+                currentCoroutineContext().ensureActive()
+                resultResponse(
+                    response = response,
+                    successCallback = { result ->
+                        val transition = updateTarget { state ->
+                            applyLoadedGisus(state, result.gisuList, preferredGisuId)
+                        }
+                        loadTargetOrganization(transition.state.targetGisuId)
+                        hasLoadedTargetGisus = true
+                    },
+                    errorCallback = { fail -> emitEvent(NoticeWriteEvent.ShowError(fail.message)) },
+                )
+            } finally {
+                isLoadingTargetGisus = false
             }
         }
     }
 
-    private fun loadChapterList() = viewModelScope.launch {
-        resultResponse(
-            response = getChapterListUseCase(),
-            successCallback = { updateState { copy(chapterList = it.toImmutableList()) } }
-        )
+    /** 목록 조회가 실패했으면 선택기를 다시 열 때 재시도한다. */
+    fun onOpenCategorySelector() {
+        if (uiState.value.isTargetLocked) return
+        loadActiveGisu()
+        if (uiState.value.challengerPermission.canSelectOtherGisu) {
+            loadTargetGisus(resolvedAuthorityGisuId)
+        }
     }
 
-    private fun loadSchoolList() = viewModelScope.launch {
-        resultResponse(
-            response = getAllSchoolUseCase(),
-            successCallback = { updateState { copy(schoolList = it.toImmutableList()) } }
-        )
+    fun onSelectGisu(gisu: GisuItem) {
+        val transition = updateTarget { state -> selectTargetGisu(state, gisu) }
+        if (!transition.accepted) return
+        hasSelectedTargetGisu = true
+        loadTargetOrganization(gisu.gisuId)
+    }
+
+    /** 선택한 대상 기수에 실제 소속된 지부·학교만 칩 목록에 제공한다. */
+    private fun loadTargetOrganization(gisuId: Int?) {
+        if (gisuId == null || gisuId <= 0) {
+            organizationRequestToken++
+            loadingOrganizationGisuId = null
+            loadedOrganizationGisuId = null
+            updateState { copy(chapterList = persistentListOf(), schoolList = persistentListOf(), organizationGisuId = null) }
+            return
+        }
+        if (loadingOrganizationGisuId == gisuId || loadedOrganizationGisuId == gisuId) return
+
+        val requestToken = ++organizationRequestToken
+        loadingOrganizationGisuId = gisuId
+        loadedOrganizationGisuId = null
+        updateState { copy(chapterList = persistentListOf(), schoolList = persistentListOf(), organizationGisuId = null) }
+        viewModelScope.launch {
+            try {
+                val response = getChapterWithSchoolUseCase(gisuId)
+                currentCoroutineContext().ensureActive()
+                resultResponse(
+                    response = response,
+                    successCallback = { organization ->
+                        // 기수 변경 전 요청이 늦게 끝나도 현재 기수의 선택지를 덮어쓰지 않는다.
+                        if (requestToken == organizationRequestToken && uiState.value.targetGisuId == gisuId) {
+                            loadingOrganizationGisuId = null
+                            loadedOrganizationGisuId = gisuId
+                            updateState {
+                                copy(
+                                    chapterList = organization.chapterList.toImmutableList(),
+                                    schoolList = organization.schoolList.toImmutableList(),
+                                    organizationGisuId = gisuId,
+                                )
+                            }
+                        }
+                    },
+                    errorCallback = { fail ->
+                        if (requestToken == organizationRequestToken) {
+                            loadingOrganizationGisuId = null
+                            emitEvent(NoticeWriteEvent.ShowError(fail.message))
+                        }
+                    },
+                )
+            } finally {
+                if (requestToken == organizationRequestToken) loadingOrganizationGisuId = null
+            }
+        }
+    }
+
+    /** 대상 기수의 지부·학교 목록 조회가 실패했으면 칩을 다시 열 때 재시도한다. */
+    fun onOpenOrganizationSelector() {
+        if (uiState.value.isTargetLocked) return
+        loadActiveGisu()
+        loadTargetOrganization(uiState.value.targetGisuId)
     }
 
     /** 카테고리 선택. 게시판 분류 구성을 갱신하고 기존 선택은 초기화 */
     fun onSelectCategory(category: WriteCategory) {
-        val writerRole = uiState.value.writerRole ?: return
-        val (chips, hint) = createBoardChips(writerRole, category.type)
-
-        updateState {
-            copy(
-                selectedCategory = category,
-                boardChips = chips.toImmutableList(),
-                boardHint = hint,
-                isAllSelected = false,
-                isStaffSelected = false,
-                selectedChapter = null,
-                selectedSchool = null,
-                selectedPart = null,
-            )
-        }
+        val transition = updateTarget { state -> selectTargetCategory(state, category) }
+        if (!transition.accepted) return
+        hasSelectedCategory = true
+        loadTargetOrganization(transition.state.targetGisuId)
     }
 
     /** 전체는 나머지 분류와 배타적이다. 켜는 순간 다른 선택을 모두 해제한다 */
     fun onToggleAll() {
         updateState {
+            if (isTargetLocked || BoardChipType.ALL !in boardChips) return@updateState this
             val turningOn = !isAllSelected
             copy(
                 isAllSelected = turningOn,
@@ -295,45 +327,69 @@ class NoticeWriteViewModel @Inject constructor(
     }
 
     fun onToggleStaff() {
-        updateState { copy(isStaffSelected = !isStaffSelected, isAllSelected = false) }
+        updateState { toggleNoticeStaffSelection(this) }
     }
 
     /** 지부 선택. 기수 카테고리에서는 학교와 동시 선택 불가 */
-    fun onSelectChapter(chapter: Chapter) {
-        val isExclusive = uiState.value.selectedCategory?.type == WriteCategoryType.GISU
+    fun onSelectChapter(chapter: Chapter, sourceGisuId: Int? = uiState.value.targetGisuId) {
         updateState {
+            if (isTargetLocked || BoardChipType.CHAPTER !in boardChips || targetGisuId != sourceGisuId) {
+                return@updateState this
+            }
+            val current = chapterList.firstOrNull { it.id == chapter.id } ?: return@updateState this
             copy(
-                selectedChapter = chapter,
-                selectedSchool = if (isExclusive) null else selectedSchool,
+                selectedChapter = current,
+                selectedSchool = if (selectedCategory?.type == WriteCategoryType.GISU) null else selectedSchool,
                 isAllSelected = false,
             )
         }
     }
 
-    /** 학교 선택. 기수 카테고리에서는 지부와 동시 선택 불가 */
-    fun onSelectSchool(school: SchoolInfo) {
-        val isExclusive = uiState.value.selectedCategory?.type == WriteCategoryType.GISU
+    /** 학교 선택은 표시했던 기수와 현재 기수가 같고 최신 목록에도 포함될 때만 적용한다. */
+    fun onSelectSchool(school: SchoolInfo, sourceGisuId: Int? = uiState.value.targetGisuId) {
         updateState {
+            if (isTargetLocked || BoardChipType.SCHOOL !in boardChips || targetGisuId != sourceGisuId) {
+                return@updateState this
+            }
+            val current = schoolList.firstOrNull { it.schoolId == school.schoolId } ?: return@updateState this
             copy(
-                selectedSchool = school,
-                selectedChapter = if (isExclusive) null else selectedChapter,
+                selectedSchool = current,
+                selectedChapter = if (selectedCategory?.type == WriteCategoryType.GISU) null else selectedChapter,
                 isAllSelected = false,
             )
         }
     }
 
-    fun onSelectPart(part: UserPart) {
-        updateState { copy(selectedPart = part, isAllSelected = false) }
+    fun onSelectPart(part: UserPart, sourceGisuId: Int? = uiState.value.targetGisuId) {
+        updateState { selectNoticePart(this, part, sourceGisuId) }
     }
 
     fun onTitleChanged(title: String) {
+        if (!isNoticeTextChangeAllowed(uiState.value.title, title, MAX_TITLE_LENGTH)) {
+            emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_TITLE_TOO_LONG))
+            return
+        }
         updateState { copy(title = title) }
     }
 
-    /** 개행이 들어오면 그 줄에서 열린 마크다운은 닫아서 다음 줄로 넘기지 않는다 */
+    private fun updateEditor(transform: (MarkdownEditorState) -> MarkdownEditorState) {
+        var rejected = false
+        updateState {
+            val next = transform(editorState)
+            val updated = tryWithEditor(next)
+            rejected = updated == null
+            updated ?: this
+        }
+        if (rejected) emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_CONTENT_TOO_LONG))
+    }
+
+    private fun updateContent(transform: (TextFieldValue) -> TextFieldValue) {
+        updateEditor { it.transform(transform) }
+    }
+
+    /** IME·커서와 본문의 서식 메타데이터를 함께 갱신한다. */
     fun onContentChanged(content: TextFieldValue) {
-        val adjusted = MarkdownEditActions.closeMarkersOnNewline(uiState.value.content, content)
-        updateState { copy(content = adjusted) }
+        updateEditor { it.change(content) }
     }
 
     /** 알림 발송 여부 토글 (종 아이콘) */
@@ -349,7 +405,8 @@ class NoticeWriteViewModel @Inject constructor(
     fun onClickAiRefine() = viewModelScope.launch {
         val state = uiState.value
         if (state.isAiProcessing) return@launch
-        if (state.content.text.isBlank()) {
+        val input = prepareNoticeAiInput(state.preparedContent)
+        if (input == null) {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.AI_EMPTY_CONTENT))
             return@launch
         }
@@ -357,21 +414,21 @@ class NoticeWriteViewModel @Inject constructor(
         updateState { copy(isAiProcessing = true, aiDownloadPercent = null) }
 
         resultResponse(
-            response = refineNoticeMarkdownUseCase(state.content.text) { percent ->
+            response = refineNoticeMarkdownUseCase(input) { percent ->
                 updateState { copy(aiDownloadPercent = percent) }
             },
             successCallback = { refined ->
+                updateContent { TextFieldValue(refined, TextRange(refined.length)) }
                 updateState {
                     copy(
                         isAiProcessing = false,
                         aiDownloadPercent = null,
-                        content = TextFieldValue(refined, TextRange(refined.length)),
                     )
                 }
             },
             errorCallback = {
                 updateState { copy(isAiProcessing = false, aiDownloadPercent = null) }
-                emitEvent(NoticeWriteEvent.ShowError(it.message))
+                emitEvent(NoticeWriteEvent.ShowError(it.message.ifBlank { AppStrings.NOTICE_WRITE_AI_FAIL }))
             },
         )
     }
@@ -394,17 +451,17 @@ class NoticeWriteViewModel @Inject constructor(
                 updateState { copy(aiDownloadPercent = percent) }
             },
             successCallback = { summary ->
+                updateContent { MarkdownEditActions.insertText(it, summary).endComposition() }
                 updateState {
                     copy(
                         isAiProcessing = false,
                         aiDownloadPercent = null,
-                        content = MarkdownEditActions.insertText(content, summary).endComposition(),
                     )
                 }
             },
             errorCallback = {
                 updateState { copy(isAiProcessing = false, aiDownloadPercent = null) }
-                emitEvent(NoticeWriteEvent.ShowError(it.message))
+                emitEvent(NoticeWriteEvent.ShowError(it.message.ifBlank { AppStrings.NOTICE_WRITE_AI_FAIL }))
             },
         )
     }
@@ -415,42 +472,47 @@ class NoticeWriteViewModel @Inject constructor(
 
     /** 텍스트 크기 변경. 커서가 위치한 줄의 제목 prefix 교체 */
     fun onSelectHeading(heading: MarkdownHeading) {
-        updateState { copy(content = MarkdownEditActions.applyHeading(content, heading).endComposition()) }
+        updateContent { MarkdownEditActions.applyHeading(it, heading).endComposition() }
     }
 
     fun onClickBold() {
-        updateState { copy(content = MarkdownEditActions.toggleBold(content).endComposition()) }
+        updateEditor { it.toggle(MarkdownStyle.BOLD) }
     }
 
     fun onClickItalic() {
-        updateState { copy(content = MarkdownEditActions.toggleItalic(content).endComposition()) }
+        updateEditor { it.toggle(MarkdownStyle.ITALIC) }
     }
 
     fun onClickUnderline() {
-        updateState { copy(content = MarkdownEditActions.toggleUnderline(content).endComposition()) }
+        updateEditor { it.toggle(MarkdownStyle.UNDERLINE) }
     }
 
     fun onClickStrikethrough() {
-        updateState { copy(content = MarkdownEditActions.toggleStrikethrough(content).endComposition()) }
+        updateEditor { it.toggle(MarkdownStyle.STRIKETHROUGH) }
     }
 
     fun onClickBullet() {
-        updateState { copy(content = MarkdownEditActions.toggleBullet(content).endComposition()) }
+        updateContent { MarkdownEditActions.toggleBullet(it).endComposition() }
     }
 
     fun onClickQuote() {
-        updateState { copy(content = MarkdownEditActions.toggleQuote(content).endComposition()) }
+        updateContent { MarkdownEditActions.toggleQuote(it).endComposition() }
     }
 
     /** 형광펜 색상 선택. 고른 색을 적용하고 다음 선택의 기본값으로 기억한다 */
     fun onSelectHighlight(color: MarkdownHighlightColor) {
-        val applied = MarkdownEditActions.toggleHighlight(uiState.value.content, color)
+        val snapshot = uiState.value.editorState.committed().value
+        val applied = MarkdownEditActions.toggleHighlight(snapshot, color)
         // 선택 영역이 없으면 toggleHighlight가 원본을 그대로 돌려준다. 이때는 색도 기록하지 않는다
-        if (applied == uiState.value.content) {
+        if (applied == snapshot) {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_HIGHLIGHT_NEEDS_SELECTION))
             return
         }
-        updateState { copy(highlightColor = color, content = applied.endComposition()) }
+        if (!isNoticeTextChangeAllowed(uiState.value.preparedContent, MarkdownEditActions.sanitizeForSubmit(applied.text), MAX_CONTENT_LENGTH)) {
+            emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_CONTENT_TOO_LONG))
+            return
+        }
+        updateState { withContent(applied.endComposition()).copy(highlightColor = color) }
     }
 
     // ---------------------------------------------------------------
@@ -527,7 +589,16 @@ class NoticeWriteViewModel @Inject constructor(
     /** 공지 등록/수정: 본문 저장 후 이미지 → 링크 → 투표 순서로 연결 */
     fun onClickRegister() = viewModelScope.launch {
         val state = uiState.value
-        if (!state.enableRegister || state.isSubmitting) return@launch
+        if (state.isSubmitting) return@launch
+        // 생성·수정·부분 실패 재시도 모두 같은 제한으로 요청을 차단한다.
+        if (!state.isTextLengthValid) {
+            val message = if (state.title.length > MAX_TITLE_LENGTH) {
+                AppStrings.NOTICE_WRITE_TITLE_TOO_LONG
+            } else AppStrings.NOTICE_WRITE_CONTENT_TOO_LONG
+            emitEvent(NoticeWriteEvent.ShowError(message))
+            return@launch
+        }
+        if (!state.enableRegister) return@launch
 
         // 수정 모드이거나, 이미 생성은 됐지만 일부 항목 연결에 실패해 다시 등록을 누른 경우에는
         // 새로 만들지 않고 만들어진 공지를 수정(PATCH)하는 경로로 재시도한다
@@ -539,20 +610,20 @@ class NoticeWriteViewModel @Inject constructor(
                     existingId,
                     NoticeUpdateRequest(
                         title = state.title.trim(),
-                        content = state.content.text,
+                        content = state.preparedContent,
                         mustRead = state.mustRead,
                     )
                 ),
                 successCallback = { attachExtras(existingId, isReplace = true) },
                 errorCallback = {
                     updateState { copy(isSubmitting = false) }
-                    emitEvent(NoticeWriteEvent.ShowError(it.message))
+                    emitEvent(NoticeWriteEvent.ShowError(it.message.ifBlank { AppStrings.NOTICE_WRITE_SUBMIT_FAIL }))
                 }
             )
             return@launch
         }
 
-        val target = buildTargetRequest(state) ?: run {
+        val target = buildNoticeTargetRequest(state) ?: run {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_CATEGORY_PLACEHOLDER))
             return@launch
         }
@@ -563,7 +634,7 @@ class NoticeWriteViewModel @Inject constructor(
             response = createNoticeUseCase(
                 NoticeCreateRequest(
                     title = state.title.trim(),
-                    content = state.content.text,
+                    content = state.preparedContent,
                     shouldNotify = state.sendNotification,
                     targetInfo = target,
                 )
@@ -575,90 +646,8 @@ class NoticeWriteViewModel @Inject constructor(
             },
             errorCallback = {
                 updateState { copy(isSubmitting = false) }
-                emitEvent(NoticeWriteEvent.ShowError(it.message))
+                emitEvent(NoticeWriteEvent.ShowError(it.message.ifBlank { AppStrings.NOTICE_WRITE_SUBMIT_FAIL }))
             }
-        )
-    }
-
-    /**
-     * 카테고리/게시판 분류 선택을 서버 수신 대상으로 매핑.
-     *
-     * noticeTab 스펙: CHALLENGER(일반) / CENTRAL_MEMBER(중앙운영진) /
-     * SCHOOL_CORE(학교 회장단) / SCHOOL_PART_LEADER(파트장).
-     * 운영진 공지 칩 선택 시 파트가 함께 선택되면 파트장 보드, 아니면 회장단 보드로 발행 (develop 정책과 동일)
-     */
-    private fun buildTargetRequest(state: NoticeWriteUiState): NoticeTargetRequest? {
-        val category = state.selectedCategory ?: return null
-
-        if (state.writerRole == NoticeWriterRole.SUPER_ADMIN) {
-            return when (category.type) {
-                WriteCategoryType.ALL_GISU -> NoticeTargetRequest(
-                    targetGisuId = null,
-                    targetChapterId = null,
-                    targetSchoolId = null,
-                    targetParts = emptyList(),
-                    targetNoticeTab = NoticeTab.CHALLENGER.value,
-                )
-
-                WriteCategoryType.GISU -> NoticeTargetRequest(
-                    targetGisuId = state.activeGisuId,
-                    targetChapterId = state.selectedChapter?.id?.toInt(),
-                    targetSchoolId = state.selectedSchool?.schoolId?.toInt(),
-                    targetParts = listOfNotNull(state.selectedPart?.name),
-                    targetNoticeTab = NoticeTab.CHALLENGER.value,
-                )
-
-                else -> NoticeTargetRequest(
-                    targetGisuId = state.activeGisuId,
-                    targetChapterId = null,
-                    targetSchoolId = null,
-                    targetParts = listOfNotNull(state.selectedPart?.name),
-                    targetNoticeTab = when (category.type) {
-                        WriteCategoryType.CENTRAL_STAFF -> NoticeTab.CENTRAL_MEMBER.value
-                        WriteCategoryType.SCHOOL_CORE -> NoticeTab.SCHOOL_CORE.value
-                        else -> NoticeTab.SCHOOL_PART_LEADER.value
-                    },
-                )
-            }
-        }
-
-        // 학교 단위 권한은 자기 학교로 대상 고정
-        val isSchoolLevelWriter = state.writerRole == NoticeWriterRole.SCHOOL_CORE ||
-                state.writerRole == NoticeWriterRole.SCHOOL_PART_LEADER
-
-        if (state.isStaffSelected) {
-            // 운영진 공지: 학교 단위 권한 또는 파트 선택 시 파트장 보드, 아니면 회장단 보드
-            val staffTab = if (isSchoolLevelWriter || state.selectedPart != null) {
-                NoticeTab.SCHOOL_PART_LEADER
-            } else {
-                NoticeTab.SCHOOL_CORE
-            }
-            // 교내 운영진 공지는 schoolId가 분류 기준이라, 비어 있으면 중앙(전 학교) 공지로
-            // 승격돼 버린다. 범위가 넓어지는 실패는 막고 발행 자체를 중단한다
-            if (isSchoolLevelWriter && state.writerSchoolId == null) return null
-
-            return NoticeTargetRequest(
-                targetGisuId = state.activeGisuId,
-                targetChapterId = null,
-                targetSchoolId = if (isSchoolLevelWriter) state.writerSchoolId else null,
-                targetParts = listOfNotNull(state.selectedPart?.name),
-                targetNoticeTab = staffTab.value,
-            )
-        }
-
-        // 일반 공지: 전체 선택 시 지부/학교/파트 필터 없이 발행
-        val useFilters = !state.isAllSelected
-        return NoticeTargetRequest(
-            targetGisuId = state.activeGisuId,
-            targetChapterId = state.selectedChapter?.id?.toInt().takeIf { useFilters },
-            targetSchoolId = when {
-                // 학교 단위 작성자는 선택값과 무관하게 항상 자기 학교
-                isSchoolLevelWriter -> state.writerSchoolId
-                useFilters -> state.selectedSchool?.schoolId?.toInt()
-                else -> null
-            },
-            targetParts = if (useFilters) listOfNotNull(state.selectedPart?.name) else emptyList(),
-            targetNoticeTab = NoticeTab.CHALLENGER.value,
         )
     }
 
@@ -748,13 +737,21 @@ class NoticeWriteViewModel @Inject constructor(
         if (hasError) {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_PARTIAL_FAIL))
         } else {
-            emitEvent(NoticeWriteEvent.SubmitSuccess)
+            // 작성과 수정은 안내 문구만 다르다. 수정 모드 여부는 ViewModel이 들고 있으므로 여기서 정한다
+            val message = if (uiState.value.isEditMode) {
+                AppStrings.NOTICE_WRITE_EDIT_SUCCESS
+            } else {
+                AppStrings.NOTICE_WRITE_SUCCESS
+            }
+            emitEvent(NoticeWriteEvent.SubmitSuccess(message))
         }
     }
 }
 
 data class NoticeWriteUiState(
     val writerRole: NoticeWriterRole? = null,
+    val isCentralOperatingMember: Boolean = false,
+    val canWriteAsSchoolCore: Boolean = false,
     val availableCategories: ImmutableList<WriteCategory> = persistentListOf(),
     val selectedCategory: WriteCategory? = null,
     val boardChips: ImmutableList<BoardChipType> = persistentListOf(),
@@ -766,8 +763,12 @@ data class NoticeWriteUiState(
     val selectedPart: UserPart? = null,
     val chapterList: ImmutableList<Chapter> = persistentListOf(),
     val schoolList: ImmutableList<SchoolInfo> = persistentListOf(),
+    /** 빈 목록도 정상 조회 결과로 구분하기 위한 조직 목록의 기수. */
+    val organizationGisuId: Int? = null,
     val title: String = "",
     val content: TextFieldValue = TextFieldValue(),
+    val editorFormatting: MarkdownEditorFormatting = MarkdownEditorFormatting(),
+    val hasSubmitContent: Boolean = MarkdownParser.hasMeaningfulBody(MarkdownEditActions.sanitizeForSubmit(content.text)),
     val sendNotification: Boolean = true,
     /** 상세에서 불러온 필독 여부. 수정 저장 시 그대로 돌려보낸다 */
     val mustRead: Boolean = false,
@@ -782,8 +783,17 @@ data class NoticeWriteUiState(
     val isLinkVisible: Boolean = false,
     val linkText: String = "",
     val vote: NoticeVoteForm? = null,
-    val activeGisuId: Int? = null,
+    /** 서버 활성 기수의 작성 권한과 별개로 선택한 공지 대상 기수 ID */
+    val targetGisuId: Int? = null,
+    /** 작성 권한을 확인한 활성 기수. 대상 기수 선택과 구분한다. */
+    val authorityGisuId: Int? = null,
+    /** 프로필 폴백과 구분하는 서버 활성 기수의 확정 여부. */
+    val isAuthorityGisuConfirmed: Boolean = false,
     val writerSchoolId: Int? = null,
+    val writerSchoolName: String? = null,
+    val writerChapterId: Int? = null,
+    val writerChapterName: String? = null,
+    val availableGisus: ImmutableList<GisuItem> = persistentListOf(),
     val isSubmitting: Boolean = false,
     val isAiRefineEnabled: Boolean = false,
     val isAiProcessing: Boolean = false,
@@ -794,6 +804,48 @@ data class NoticeWriteUiState(
     val isEditMode: Boolean = false,
     val editNoticeId: Long = 0L,
 ) : UiState {
+    val challengerPermission: NoticeChallengerWritePermission
+        get() = NoticeChallengerWritePermission.of(writerRole, isCentralOperatingMember)
+
+    val isOrganizationLoaded: Boolean
+        get() = targetGisuId != null && targetGisuId == organizationGisuId
+
+    // 화면 선택지와 선택 처리에서 같은 권한 정책을 사용한다. 권한이 없으면 선택지를 제공하지 않는다.
+    val selectableTargetGisus: ImmutableList<GisuItem>
+        get() = writerRole?.let { role ->
+            allowedNoticeTargetGisus(role, availableGisus, authorityGisuId, selectedCategory?.type, challengerPermission).toImmutableList()
+        } ?: persistentListOf()
+
+    // 전체 기수 공지는 특정 기수를 지정하지 않는다. 그 외에는 기수 간 발행 권한이 있는 역할만 선택기를 표시한다.
+    val showTargetGisuSelector: Boolean
+        get() = (writerRole == NoticeWriterRole.SUPER_ADMIN || writerRole == NoticeWriterRole.CENTRAL_CORE ||
+                (challengerPermission.canSelectOtherGisu && !isNoticeStaffCategory(selectedCategory?.type))) &&
+                selectedCategory?.type != WriteCategoryType.ALL_GISU
+
+    val categoryHint: String?
+        get() = formatNoticeRecipientHint(this)
+
+    val displayBoardHint: String?
+        get() = resolveNoticeBoardHint(this)
+
+    /** 기수 ID가 아닌 대상 기수 번호로 파트 체계를 결정한다. 미확인 기수에는 선택지를 제공하지 않는다. */
+    val selectableParts: List<UserPart>
+        get() {
+            if (selectedCategory?.type == WriteCategoryType.ALL_GISU) return emptyList()
+            val generation = availableGisus.firstOrNull { it.gisuId == targetGisuId }
+                ?.generation?.takeIf { it > 0 } ?: return emptyList()
+            return UserPart.filtersOf(generation)
+        }
+
+    val canSelectPart: Boolean
+        get() = targetGisuId != null &&
+            (targetGisuId == authorityGisuId ||
+                (selectedCategory?.type == WriteCategoryType.GISU && challengerPermission.canSelectPastPart)) &&
+            !isStaffSelected && BoardChipType.PART in boardChips && selectableParts.isNotEmpty()
+
+    val visibleBoardChips: List<BoardChipType>
+        get() = boardChips.filter { it != BoardChipType.PART || canSelectPart }
+
     // 게시판 분류가 있는 카테고리에서 하나라도 선택됐는지
     val hasBoardSelection: Boolean
         get() = isAllSelected || isStaffSelected
@@ -803,15 +855,65 @@ data class NoticeWriteUiState(
     val isTargetLocked: Boolean
         get() = isEditMode || createdNoticeId != null
 
+    val editorState: MarkdownEditorState
+        get() = MarkdownEditorState(content, editorFormatting)
+
+    // 표시 중인 관리 구간도 같은 직렬화 결과로 본문·길이·요청 값을 검증한다.
+    val preparedContent: String
+        get() = MarkdownEditActions.sanitizeForSubmit(editorState.serialized().text)
+
+    /** 마커를 포함한 실제 제출 길이로 검사하고 거절 시 문자열·서식 상태를 모두 보존한다. */
+    fun tryWithEditor(state: MarkdownEditorState): NoticeWriteUiState? {
+        val next = MarkdownEditActions.sanitizeForSubmit(state.serialized().text)
+        return if (isNoticeTextChangeAllowed(preparedContent, next, NoticeWriteViewModel.MAX_CONTENT_LENGTH)) withEditor(state, next) else null
+    }
+
+    fun withContent(value: TextFieldValue): NoticeWriteUiState = withEditor(MarkdownEditorState(value))
+
+    fun withEditor(state: MarkdownEditorState): NoticeWriteUiState = withEditor(state, prepared = null)
+
+    private fun withEditor(state: MarkdownEditorState, prepared: String?): NoticeWriteUiState = copy(
+        content = state.value,
+        editorFormatting = state.formatting,
+        hasSubmitContent = if (content.text == state.value.text && editorFormatting == state.formatting) hasSubmitContent else
+            MarkdownParser.hasMeaningfulBody(prepared ?: MarkdownEditActions.sanitizeForSubmit(state.serialized().text)),
+    )
+
+    // 본문은 마크다운 기호를 포함한 전송 원문 길이로 검사한다.
+    val isTextLengthValid: Boolean
+        get() = title.length <= NoticeWriteViewModel.MAX_TITLE_LENGTH &&
+                preparedContent.length <= NoticeWriteViewModel.MAX_CONTENT_LENGTH
+
     // 수신 대상이 잠겨 있으면 카테고리/분류 조건 제외
     val enableRegister: Boolean
-        get() = (isTargetLocked || (selectedCategory != null && (boardChips.isEmpty() || hasBoardSelection)))
+        get() = (isTargetLocked || buildNoticeTargetRequest(this) != null)
+                && isTextLengthValid
                 && title.isNotBlank()
-                && content.text.isNotBlank()
+                && hasSubmitContent
                 && !isSubmitting
 }
 
 sealed interface NoticeWriteEvent : UiEvent {
-    data object SubmitSuccess : NoticeWriteEvent
+    /** 등록·수정 성공. [message]는 작성/수정에 맞춘 안내 문구 */
+    data class SubmitSuccess(val message: String) : NoticeWriteEvent
     data class ShowError(val message: String) : NoticeWriteEvent
 }
+
+/** 등록과 같은 정리를 적용해 표시할 본문이 없는 초안은 모델에 전달하지 않는다. */
+internal fun prepareNoticeAiInput(raw: String): String? = MarkdownEditActions.sanitizeForSubmit(raw)
+    .takeIf { MarkdownParser.hasMeaningfulBody(it) }
+
+// 기존 초과 내용을 불러온 경우 삭제로 제한 안까지 복구할 수 있도록 줄이는 편집은 허용한다.
+// 같은 텍스트의 커서 이동·IME 조합 상태 변경도 허용한다.
+internal fun isNoticeTextChangeAllowed(previous: String, next: String, maxLength: Int): Boolean =
+    next.length <= maxLength || next.length < previous.length || next == previous
+
+/** 서버 투표 응답 시각을 피커와 동일한 UTC 밀리초 형식으로 정규화해 수정 변경 비교 기준을 맞춘다. */
+internal fun NoticeVote.toVoteForm(): NoticeVoteForm = NoticeVoteForm(
+    title = title,
+    options = options.map { it.content },
+    isAnonymous = isAnonymous,
+    allowMultipleChoice = allowMultipleChoice,
+    startsAt = UDomainFormat.normalizeUtcDateTime(startsAt),
+    endsAt = UDomainFormat.normalizeUtcDateTime(endsAtExclusive),
+)

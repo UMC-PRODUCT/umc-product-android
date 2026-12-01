@@ -2,7 +2,6 @@ package com.umc.presentation.notice.write
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +46,7 @@ import androidx.compose.runtime.Composable
 import com.umc.component.base.CollectUiEvents
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +57,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -78,10 +82,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.umc.component.R
+import com.umc.component.component.LocalUToast
 import com.umc.component.component.UButton
 import com.umc.component.component.USelectSheetContent
 import com.umc.component.component.UText
 import com.umc.component.component.UTextActionItem
+import com.umc.component.component.UTextField
+import com.umc.component.component.UToastState
 import com.umc.component.component.uTextActionMenu
 import com.umc.component.theme.AppStrings
 import com.umc.component.theme.UmcTypographyTokens
@@ -103,13 +110,16 @@ import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.enums.WriteCategoryType
 import com.umc.domain.model.notice.NoticeImageAttachment
 import com.umc.domain.model.notice.WriteCategory
+import com.umc.domain.model.organization.Chapter
+import com.umc.domain.model.school.SchoolInfo
+import com.umc.domain.model.organization.GisuItem
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.roundToInt
 
 /** 공지 작성 화면 바텀시트 종류 */
-private enum class WriteSheetType { CATEGORY, CHAPTER, SCHOOL, PART, VOTE }
+private enum class WriteSheetType { CATEGORY, GISU, CHAPTER, SCHOOL, PART, VOTE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,6 +132,8 @@ fun NoticeWriteRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    // 등록 성공 토스트 직후 화면을 떠나므로, 떠난 뒤에도 남는 앱 공용 토스트를 쓴다
+    val toast = LocalUToast.current
 
     var sheetType by remember { mutableStateOf<WriteSheetType?>(null) }
     var showVoteMaxDialog by remember { mutableStateOf(false) }
@@ -137,22 +149,21 @@ fun NoticeWriteRoute(
         if (editNoticeId > 0L) viewModel.initEditMode(editNoticeId)
     }
 
-    CollectUiEvents(viewModel.uiEvent) { event ->
-            when (event) {
-                NoticeWriteEvent.SubmitSuccess -> {
-                    val message = if (editNoticeId > 0L) {
-                        AppStrings.NOTICE_WRITE_EDIT_SUCCESS
-                    } else {
-                        AppStrings.NOTICE_WRITE_SUCCESS
-                    }
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    onSubmitSuccess()
-                }
+    LaunchedEffect(uiState.isTargetLocked) {
+        if (uiState.isTargetLocked && sheetType != WriteSheetType.VOTE) sheetType = null
+    }
 
-                is NoticeWriteEvent.ShowError -> {
-                    Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
-                }
+    CollectUiEvents(viewModel.uiEvent) { event ->
+        when (event) {
+            is NoticeWriteEvent.SubmitSuccess -> {
+                toast.show(event.message, UToastState.CHECK)
+                onSubmitSuccess()
             }
+
+            is NoticeWriteEvent.ShowError -> {
+                toast.show(event.message, UToastState.ERROR)
+            }
+        }
     }
 
     NoticeWriteScreen(
@@ -160,12 +171,40 @@ fun NoticeWriteRoute(
         onClickBack = navigateToBack,
         onToggleNotification = viewModel::onToggleNotification,
         onClickRegister = viewModel::onClickRegister,
-        onClickCategory = { sheetType = WriteSheetType.CATEGORY },
+        onClickCategory = {
+            viewModel.onOpenCategorySelector()
+            val snapshot = viewModel.uiState.value
+            if (!snapshot.isTargetLocked && snapshot.availableCategories.isNotEmpty()) {
+                sheetType = WriteSheetType.CATEGORY
+            }
+        },
+        onClickGisu = {
+            viewModel.onOpenCategorySelector()
+            val snapshot = viewModel.uiState.value
+            if (!snapshot.isTargetLocked && snapshot.selectableTargetGisus.isNotEmpty()) {
+                sheetType = WriteSheetType.GISU
+            }
+        },
         onToggleAll = viewModel::onToggleAll,
         onToggleStaff = viewModel::onToggleStaff,
-        onClickChapterChip = { sheetType = WriteSheetType.CHAPTER },
-        onClickSchoolChip = { sheetType = WriteSheetType.SCHOOL },
-        onClickPartChip = { sheetType = WriteSheetType.PART },
+        onClickChapterChip = {
+            viewModel.onOpenOrganizationSelector()
+            val snapshot = viewModel.uiState.value
+            if (!snapshot.isTargetLocked && (snapshot.chapterList.isNotEmpty() || snapshot.isOrganizationLoaded)) {
+                sheetType = WriteSheetType.CHAPTER
+            }
+        },
+        onClickSchoolChip = {
+            viewModel.onOpenOrganizationSelector()
+            val snapshot = viewModel.uiState.value
+            if (!snapshot.isTargetLocked && (snapshot.schoolList.isNotEmpty() || snapshot.isOrganizationLoaded)) {
+                sheetType = WriteSheetType.SCHOOL
+            }
+        },
+        onClickPartChip = {
+            val state = viewModel.uiState.value
+            if (!state.isTargetLocked && state.canSelectPart) sheetType = WriteSheetType.PART
+        },
         onTitleChanged = viewModel::onTitleChanged,
         onContentChanged = viewModel::onContentChanged,
         onSelectHeading = viewModel::onSelectHeading,
@@ -222,40 +261,68 @@ fun NoticeWriteRoute(
             containerColor = grey50(),
         ) {
             when (type) {
-                WriteSheetType.CATEGORY -> USelectSheetContent(
-                    title = AppStrings.NOTICE_WRITE_CATEGORY_PLACEHOLDER,
-                    items = uiState.availableCategories.map { it.label }.toImmutableList(),
-                    onSelect = { index ->
-                        viewModel.onSelectCategory(uiState.availableCategories[index])
-                        sheetType = null
-                    },
-                )
+                WriteSheetType.CATEGORY -> {
+                    val categories = uiState.availableCategories
+                    USelectSheetContent(
+                        title = AppStrings.NOTICE_WRITE_CATEGORY_PLACEHOLDER,
+                        items = categories.map { it.label }.toImmutableList(),
+                        onSelect = { index ->
+                            categories.getOrNull(index)?.let(viewModel::onSelectCategory)
+                            sheetType = null
+                        },
+                    )
+                }
 
-                WriteSheetType.CHAPTER -> USelectSheetContent(
-                    title = AppStrings.NOTICE_WRITE_CHAPTER_SELECT,
-                    items = uiState.chapterList.map { it.name }.toImmutableList(),
-                    onSelect = { index ->
-                        viewModel.onSelectChapter(uiState.chapterList[index])
-                        sheetType = null
-                    },
-                )
+                WriteSheetType.GISU -> {
+                    val gisus = uiState.selectableTargetGisus
+                    USelectSheetContent(
+                        title = AppStrings.CHALLENGER_GISU_SELECT_TITLE,
+                        items = gisus.map { AppStrings.COMMON_GENERATION_FORMAT.format(it.generation) }.toImmutableList(),
+                        onSelect = { index ->
+                            gisus.getOrNull(index)?.let(viewModel::onSelectGisu)
+                            sheetType = null
+                        },
+                    )
+                }
 
-                WriteSheetType.SCHOOL -> USelectSheetContent(
-                    title = AppStrings.SIGN_UP_SELECT_SCHOOL_PLACEHOLDER,
-                    items = uiState.schoolList.map { it.schoolName }.toImmutableList(),
-                    onSelect = { index ->
-                        viewModel.onSelectSchool(uiState.schoolList[index])
-                        sheetType = null
-                    },
-                )
+                WriteSheetType.CHAPTER -> {
+                    val chapters = uiState.chapterList
+                    val sourceGisuId = uiState.targetGisuId
+                    NoticeOrganizationSheetContent(
+                        title = AppStrings.NOTICE_WRITE_CHAPTER_SELECT,
+                        items = chapters.map { it.name }.toImmutableList(),
+                        isLoaded = uiState.isOrganizationLoaded,
+                        emptyText = AppStrings.NOTICE_WRITE_NO_CHAPTERS,
+                        onSelect = { index ->
+                            chapters.getOrNull(index)?.let { viewModel.onSelectChapter(it, sourceGisuId) }
+                            sheetType = null
+                        },
+                    )
+                }
+
+                WriteSheetType.SCHOOL -> {
+                    val schools = uiState.schoolList
+                    val sourceGisuId = uiState.targetGisuId
+                    NoticeOrganizationSheetContent(
+                        title = AppStrings.SIGN_UP_SELECT_SCHOOL_PLACEHOLDER,
+                        items = schools.map { it.schoolName }.toImmutableList(),
+                        isLoaded = uiState.isOrganizationLoaded,
+                        emptyText = AppStrings.NOTICE_WRITE_NO_SCHOOLS,
+                        onSelect = { index ->
+                            schools.getOrNull(index)?.let { viewModel.onSelectSchool(it, sourceGisuId) }
+                            sheetType = null
+                        },
+                    )
+                }
 
                 WriteSheetType.PART -> {
-                    val parts = UserPart.filters
+                    val sourceGisuId = uiState.targetGisuId
+                    val parts = uiState.selectableParts
                     USelectSheetContent(
                         title = AppStrings.NOTICE_BOTTOMSHEET_TITLE,
                         items = parts.map { it.label }.toImmutableList(),
                         onSelect = { index ->
-                            viewModel.onSelectPart(parts[index])
+                            parts.getOrNull(index)?.let { viewModel.onSelectPart(it, sourceGisuId) }
                             sheetType = null
                         },
                     )
@@ -285,6 +352,7 @@ fun NoticeWriteScreen(
     onToggleNotification: () -> Unit = {},
     onClickRegister: () -> Unit = {},
     onClickCategory: () -> Unit = {},
+    onClickGisu: () -> Unit = {},
     onToggleAll: () -> Unit = {},
     onToggleStaff: () -> Unit = {},
     onClickChapterChip: () -> Unit = {},
@@ -310,6 +378,7 @@ fun NoticeWriteScreen(
     onCloseLinkPanel: () -> Unit = {},
     onClickAiRefine: () -> Unit = {},
 ) {
+    val toast = LocalUToast.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -371,11 +440,24 @@ fun NoticeWriteScreen(
 
             // 수정 모드·생성 완료 후 재등록에서는 수신 대상(카테고리/게시판 분류) 변경 불가
             if (!uiState.isTargetLocked) {
-                UText(
-                    text = AppStrings.NOTICE_WRITE_CATEGORY_TITLE,
-                    style = UmcTypographyTokens.HeadlineBold,
-                    color = grey950(),
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    UText(
+                        text = AppStrings.NOTICE_WRITE_CATEGORY_TITLE,
+                        style = UmcTypographyTokens.HeadlineBold,
+                        color = grey950(),
+                    )
+                    uiState.categoryHint?.let { hint ->
+                        UText(
+                            text = hint,
+                            style = UmcTypographyTokens.Footnote,
+                            color = grey600(),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -403,24 +485,54 @@ fun NoticeWriteScreen(
                     )
                 }
 
+                if (uiState.showTargetGisuSelector) {
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, grey200(), RoundedCornerShape(8.dp))
+                            .clickable { onClickGisu() }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val selectedGisu = uiState.availableGisus.firstOrNull { it.gisuId == uiState.targetGisuId }
+                        UText(
+                            text = selectedGisu?.let { AppStrings.COMMON_GENERATION_FORMAT.format(it.generation) }
+                                ?: AppStrings.CHALLENGER_GISU_SELECT_TITLE,
+                            style = UmcTypographyTokens.Headline,
+                            color = if (selectedGisu == null) grey400() else grey800(),
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_arrow_next),
+                            contentDescription = null,
+                            tint = grey400(),
+                        )
+                    }
+                }
+
                 // 게시판 분류 (권한/카테고리에 따라 노출)
-                if (uiState.boardChips.isNotEmpty()) {
+                if (uiState.visibleBoardChips.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(32.dp))
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         UText(
                             text = AppStrings.NOTICE_WRITE_CLASS_TITLE,
                             style = UmcTypographyTokens.HeadlineBold,
                             color = grey950(),
                         )
 
-                        uiState.boardHint?.let { hint ->
-                            Spacer(modifier = Modifier.width(8.dp))
-
+                        uiState.displayBoardHint?.let { hint ->
                             UText(
                                 text = hint,
                                 style = UmcTypographyTokens.Footnote,
                                 color = grey600(),
+                                modifier = Modifier.align(Alignment.CenterVertically),
                             )
                         }
                     }
@@ -431,7 +543,7 @@ fun NoticeWriteScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        uiState.boardChips.forEach { chipType ->
+                        uiState.visibleBoardChips.forEach { chipType ->
                             when (chipType) {
                                 BoardChipType.ALL -> WriteBoardChip(
                                     text = AppStrings.COMMON_ALL,
@@ -473,26 +585,28 @@ fun NoticeWriteScreen(
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            // 제목 입력
-            BasicTextField(
+            // 제목 입력. 배경·테두리·여백 없이 본문 위에 바로 놓이는 한 줄 입력이다
+            UTextField(
                 value = uiState.title,
                 onValueChange = onTitleChanged,
-                textStyle = UmcTypographyTokens.Title3Bold.copy(color = grey950()),
-                cursorBrush = SolidColor(grey950()),
+                acceptInput = {
+                    isNoticeTextChangeAllowed(uiState.title, it, NoticeWriteViewModel.MAX_TITLE_LENGTH)
+                },
+                onInputRejected = {
+                    toast.show(AppStrings.NOTICE_WRITE_TITLE_TOO_LONG, UToastState.ERROR)
+                },
+                placeholder = AppStrings.NOTICE_WRITE_TITLE_PLACEHOLDER,
+                placeholderColor = grey400(),
+                textStyle = UmcTypographyTokens.Title3Bold,
+                textColor = grey950(),
+                backgroundColor = Color.Transparent,
+                strokeColor = Color.Transparent,
+                focusStrokeColor = Color.Transparent,
+                cursorColor = grey950(),
+                borderWidth = 0.dp,
+                contentPadding = PaddingValues(0.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (uiState.title.isEmpty()) {
-                            UText(
-                                text = AppStrings.NOTICE_WRITE_TITLE_PLACEHOLDER,
-                                style = UmcTypographyTokens.Title3Bold,
-                                color = grey400(),
-                            )
-                        }
-                        innerTextField()
-                    }
-                },
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -506,8 +620,8 @@ fun NoticeWriteScreen(
             val linkColor = main500()
             val quoteBarColor = grey300()
             // 편집기와 인용구 세로선이 같은 파싱 결과를 공유하도록 렌더러를 하나만 둔다
-            val markdownRenderer = remember(markerColor, linkColor) {
-                MarkdownRenderer(markerColor = markerColor, linkColor = linkColor)
+            val markdownRenderer = remember(markerColor, linkColor, uiState.editorFormatting.runs) {
+                MarkdownRenderer(markerColor = markerColor, linkColor = linkColor, managedRuns = uiState.editorFormatting.runs)
             }
             val rendered = markdownRenderer.render(uiState.content.text)
             var contentTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -612,8 +726,8 @@ fun NoticeWriteScreen(
             onClickBullet = onClickBullet,
             onClickQuote = onClickQuote,
             // 커서 위치에서 켜져 있는 마크다운을 툴바에 표시하기 위해 매 입력마다 다시 계산한다
-            activeStyles = remember(uiState.content) {
-                MarkdownScanner.activeStyles(uiState.content)
+            activeStyles = remember(uiState.content, uiState.editorFormatting) {
+                uiState.editorState.activeStyles()
             },
             isAiEnabled = uiState.isAiRefineEnabled,
             onClickAiRefine = onClickAiRefine,
@@ -769,18 +883,14 @@ private fun MarkdownToolbar(
             MarkdownMenu(
                 expanded = showHighlightMenu,
                 onDismissRequest = { showHighlightMenu = false },
-                modifier = Modifier.heightIn(max = HIGHLIGHT_MENU_MAX_HEIGHT),
             ) {
-                MarkdownHighlightColor.entries.forEach { color ->
-                    MarkdownMenuItem(
-                        label = color.label,
-                        swatch = color.swatch,
-                        isSelected = color == highlightColor,
-                    ) {
+                HighlightMenuItems(
+                    highlightColor = highlightColor,
+                    onSelectHighlight = { color ->
                         showHighlightMenu = false
                         onSelectHighlight(color)
-                    }
-                }
+                    },
+                )
             }
         }
 
@@ -803,8 +913,8 @@ private fun MarkdownToolbar(
 /** 툴바 아이콘 간격. 기존 균등 분배(SpaceBetween) 때의 간격을 유지 */
 private val MARKDOWN_TOOLBAR_ICON_GAP = 20.dp
 
-/** 형광펜 메뉴는 4행까지만 보이고 나머지는 스크롤 (디자인 기준 192dp) */
-private val HIGHLIGHT_MENU_MAX_HEIGHT = 192.dp
+/** 가로 모드·분할 화면 등 툴바 위 여유 공간이 좁을 때도 최소 1행은 보이도록 보장 */
+private val MARKDOWN_MENU_MIN_HEIGHT = 48.dp
 
 /**
  * 아이콘 위쪽으로 메뉴를 띄울 거리.
@@ -819,7 +929,8 @@ private val MARKDOWN_MENU_SCREEN_MARGIN = 16.dp
  * 툴바 아이콘에서 펼쳐지는 메뉴 카드.
  *
  * Material3 DropdownMenu는 시스템 바 높이만큼 위로 밀려 툴바와 멀어지므로
- * 위치를 직접 계산한다. 가로는 누른 아이콘에 맞추고, 세로는 툴바 바로 위에 붙인다
+ * 위치를 직접 계산한다. 가로는 누른 아이콘에 맞추고, 세로는 툴바 바로 위에 붙인다.
+ * 창 높이가 낮거나 키보드가 올라와 툴바 위 공간이 부족할 때만 그 가용 높이에 맞춰 스크롤한다
  */
 @Composable
 private fun MarkdownMenu(
@@ -831,7 +942,26 @@ private fun MarkdownMenu(
     if (!expanded) return
 
     val density = LocalDensity.current
-    val positionProvider = remember(density) {
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val marginPx = with(density) { MARKDOWN_MENU_SCREEN_MARGIN.roundToPx() }
+    val liftPx = with(density) { MARKDOWN_MENU_LIFT.roundToPx() }
+    val minHeightPx = with(density) { MARKDOWN_MENU_MIN_HEIGHT.roundToPx() }
+    val topBoundPx = statusBarTopPx + marginPx
+    var maxMenuHeightPx by remember { mutableIntStateOf(Int.MAX_VALUE) }
+
+    // 높이 제한과 Popup 위치 계산이 서로 다른 앵커를 참조하지 않게 한다.
+    Spacer(
+        modifier = Modifier.onGloballyPositioned { coordinates ->
+            val anchor = coordinates.parentLayoutCoordinates ?: coordinates
+            val anchorTop = anchor.positionInWindow().y.roundToInt()
+            val available = (anchorTop - liftPx - topBoundPx).coerceAtLeast(minHeightPx)
+            if (maxMenuHeightPx != available) {
+                maxMenuHeightPx = available
+            }
+        }
+    )
+
+    val positionProvider = remember(marginPx, liftPx, topBoundPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -839,16 +969,21 @@ private fun MarkdownMenu(
                 layoutDirection: LayoutDirection,
                 popupContentSize: IntSize,
             ): IntOffset {
-                val margin = with(density) { MARKDOWN_MENU_SCREEN_MARGIN.roundToPx() }
-                val lift = with(density) { MARKDOWN_MENU_LIFT.roundToPx() }
-                val maxX = (windowSize.width - popupContentSize.width - margin)
-                    .coerceAtLeast(margin)
+                val maxX = (windowSize.width - popupContentSize.width - marginPx)
+                    .coerceAtLeast(marginPx)
                 return IntOffset(
-                    x = anchorBounds.left.coerceIn(margin, maxX),
-                    y = (anchorBounds.top - popupContentSize.height - lift).coerceAtLeast(margin),
+                    x = anchorBounds.left.coerceIn(marginPx, maxX),
+                    y = (anchorBounds.top - popupContentSize.height - liftPx)
+                        .coerceAtLeast(topBoundPx),
                 )
             }
         }
+    }
+
+    val heightConstrainedModifier = if (maxMenuHeightPx < Int.MAX_VALUE) {
+        modifier.heightIn(max = with(density) { maxMenuHeightPx.toDp() })
+    } else {
+        modifier
     }
 
     Popup(
@@ -856,19 +991,46 @@ private fun MarkdownMenu(
         onDismissRequest = onDismissRequest,
         properties = PopupProperties(focusable = true),
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = grey50(),
-            shadowElevation = 8.dp,
+        MarkdownMenuCard(
+            modifier = heightConstrainedModifier,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun MarkdownMenuCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = grey50(),
+        shadowElevation = 8.dp,
+    ) {
+        // Popup 안에서는 최대 폭이 화면 전체라 항목의 fillMaxWidth가 화면을 다 채운다.
+        // 가장 넓은 항목 기준으로 카드 폭을 잡는다
+        Column(
+            modifier = modifier
+                .width(IntrinsicSize.Max)
+                .verticalScroll(rememberScrollState()),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun HighlightMenuItems(
+    highlightColor: MarkdownHighlightColor?,
+    onSelectHighlight: (MarkdownHighlightColor) -> Unit = {},
+) {
+    MarkdownHighlightColor.entries.forEach { color ->
+        MarkdownMenuItem(
+            label = color.label,
+            swatch = color.swatch,
+            isSelected = color == highlightColor,
         ) {
-            // Popup 안에서는 최대 폭이 화면 전체라 항목의 fillMaxWidth가 화면을 다 채운다.
-            // 가장 넓은 항목 기준으로 카드 폭을 잡는다
-            Column(
-                modifier = modifier
-                    .width(IntrinsicSize.Max)
-                    .verticalScroll(rememberScrollState()),
-                content = content,
-            )
+            onSelectHighlight(color)
         }
     }
 }
@@ -1048,36 +1210,24 @@ private fun NoticeLinkPanel(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(grey50())
-                .border(1.dp, grey200(), RoundedCornerShape(10.dp))
-                .padding(horizontal = 16.dp, vertical = 15.dp),
-        ) {
-            BasicTextField(
-                value = linkText,
-                onValueChange = onLinkTextChanged,
-                textStyle = UmcTypographyTokens.Subheadline.copy(color = grey950()),
-                cursorBrush = SolidColor(grey950()),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (linkText.isEmpty()) {
-                            UText(
-                                text = AppStrings.NOTICE_WRITE_LINK_HINT,
-                                style = UmcTypographyTokens.Subheadline,
-                                color = grey400(),
-                            )
-                        }
-                        innerTextField()
-                    }
-                },
-            )
-        }
+        // 포커스가 와도 테두리 색이 바뀌지 않는 기존 모양을 그대로 둔다
+        UTextField(
+            value = linkText,
+            onValueChange = onLinkTextChanged,
+            placeholder = AppStrings.NOTICE_WRITE_LINK_HINT,
+            placeholderColor = grey400(),
+            textStyle = UmcTypographyTokens.Subheadline,
+            textColor = grey950(),
+            backgroundColor = grey50(),
+            strokeColor = grey200(),
+            focusStrokeColor = grey200(),
+            cursorColor = grey950(),
+            cornerRadius = 10.dp,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 15.dp),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -1177,30 +1327,68 @@ private fun WriteBoardChip(
 
 @Preview(showBackground = true)
 @Composable
-private fun NoticeWriteScreenPreview() {
+internal fun NoticeWriteScreenPreview() {
     NoticeWriteScreen(
         uiState = NoticeWriteUiState(
-            writerRole = NoticeWriterRole.CENTRAL_STAFF,
-            selectedCategory = WriteCategory(
-                WriteCategoryType.CENTRAL_STAFF,
-                AppStrings.NOTICE_WRITE_CATEGORY_CENTRAL
+            writerRole = NoticeWriterRole.CENTRAL_CORE,
+            availableCategories = persistentListOf(
+                WriteCategory(WriteCategoryType.ALL_GISU, AppStrings.NOTICE_WRITE_ALL_GISU),
+                WriteCategory(WriteCategoryType.GISU, AppStrings.NOTICE_WRITE_SPECIFIC_GISU),
+                WriteCategory(WriteCategoryType.CENTRAL_STAFF, AppStrings.NOTICE_WRITE_CATEGORY_CENTRAL),
+                WriteCategory(WriteCategoryType.SCHOOL_CORE, AppStrings.NOTICE_WRITE_CATEGORY_SCHOOL_CORE),
+                WriteCategory(WriteCategoryType.SCHOOL_PART_LEADER, AppStrings.NOTICE_WRITE_CATEGORY_PART_LEADER),
             ),
-            boardChips = persistentListOf(
-                BoardChipType.ALL, BoardChipType.STAFF, BoardChipType.PART, BoardChipType.CHAPTER
+            // 중앙운영진 카테고리는 대상 칩 없이 CENTRAL_MEMBER로 발행한다.
+            selectedCategory = WriteCategory(WriteCategoryType.CENTRAL_STAFF, AppStrings.NOTICE_WRITE_CATEGORY_CENTRAL),
+            availableGisus = persistentListOf(
+                GisuItem(gisuId = 12, generation = 12),
+                GisuItem(gisuId = 9, generation = 9),
             ),
-            boardHint = AppStrings.NOTICE_WRITE_CLASS_HINT,
+            targetGisuId = 12,
+            authorityGisuId = 12,
         ),
     )
 }
 
 @Preview(showBackground = true)
 @Composable
-private fun NoticeWriteScreenSuperAdminPreview() {
+internal fun NoticeWriteScreenFixedGisuPreview() {
+    NoticeWriteScreen(
+        uiState = NoticeWriteUiState(
+            writerRole = NoticeWriterRole.SCHOOL_CORE,
+            selectedCategory = WriteCategory(WriteCategoryType.SCHOOL_CORE, AppStrings.NOTICE_WRITE_CATEGORY_SCHOOL_CORE),
+            boardChips = persistentListOf(BoardChipType.ALL, BoardChipType.STAFF, BoardChipType.PART),
+            // 운영진 공지는 본교 운영진 전체(SCHOOL_PART_LEADER)를 대상으로 한다.
+            isStaffSelected = true,
+            writerSchoolId = 7,
+            writerSchoolName = "중앙대학교",
+            availableGisus = persistentListOf(GisuItem(gisuId = 12, generation = 12)),
+            targetGisuId = 12,
+            authorityGisuId = 12,
+        ),
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeWriteScreenSuperAdminPreview() {
     NoticeWriteScreen(
         uiState = NoticeWriteUiState(
             writerRole = NoticeWriterRole.SUPER_ADMIN,
+            selectedCategory = WriteCategory(WriteCategoryType.ALL_GISU, AppStrings.NOTICE_WRITE_ALL_GISU),
+            availableGisus = persistentListOf(GisuItem(gisuId = 12, generation = 12)),
         ),
     )
+}
+
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeHighlightMenuPreview() {
+    Box(modifier = Modifier.padding(16.dp)) {
+        MarkdownMenuCard {
+            HighlightMenuItems(highlightColor = MarkdownHighlightColor.PURPLE)
+        }
+    }
 }
 
 /**
@@ -1215,4 +1403,108 @@ private fun readClipboardText(context: Context): String {
         .mapNotNull { clip.getItemAt(it)?.coerceToText(context)?.toString() }
         .joinToString("\n")
         .trim()
+}
+
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+internal fun NoticeWriteSingleCategoryPreview() {
+    val category = WriteCategory(WriteCategoryType.SCHOOL_PART_LEADER, AppStrings.NOTICE_WRITE_CATEGORY_PART_LEADER)
+    NoticeWriteScreen(uiState = NoticeWriteUiState(
+        writerRole = NoticeWriterRole.SCHOOL_PART_LEADER,
+        selectedCategory = category,
+        availableCategories = persistentListOf(category),
+        boardChips = persistentListOf(BoardChipType.PART),
+        availableGisus = persistentListOf(GisuItem(gisuId = 12, generation = 12)),
+        authorityGisuId = 12,
+        targetGisuId = 12,
+        writerSchoolId = 7,
+        writerSchoolName = "UMC 대학교",
+    ))
+}
+
+@Composable
+internal fun NoticeOrganizationSheetContent(
+    title: String,
+    items: ImmutableList<String>,
+    isLoaded: Boolean,
+    emptyText: String,
+    onSelect: (Int) -> Unit = {},
+) {
+    USelectSheetContent(
+        title = title,
+        items = items,
+        onSelect = onSelect,
+        emptyContent = {
+            if (isLoaded) {
+                UText(text = emptyText, style = UmcTypographyTokens.Body, color = grey600())
+            } else {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = main500())
+            }
+        },
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeOrganizationEmptyPreview() {
+    NoticeOrganizationSheetContent(
+        title = AppStrings.NOTICE_WRITE_CHAPTER_SELECT,
+        items = persistentListOf(), isLoaded = true, emptyText = AppStrings.NOTICE_WRITE_NO_CHAPTERS,
+    )
+}
+
+
+private fun centralChallengerPreviewState(
+    role: NoticeWriterRole,
+    operating: Boolean = false,
+    type: WriteCategoryType = WriteCategoryType.GISU,
+    gisuId: Int = 12,
+): NoticeWriteUiState {
+    val state = NoticeWriteUiState(
+        writerRole = role, isCentralOperatingMember = operating,
+        availableGisus = persistentListOf(GisuItem(12, 12), GisuItem(9, 9)),
+        authorityGisuId = 12, targetGisuId = gisuId, organizationGisuId = gisuId,
+        chapterList = persistentListOf(Chapter(5, "담당 지부")),
+        schoolList = persistentListOf(SchoolInfo(7, "중앙대학교")),
+    )
+    val categories = createCategories(role, state.availableGisus, gisuId,
+        challengerPermission = state.challengerPermission)
+    val (chips, hint) = createBoardChips(role, type, challengerPermission = state.challengerPermission)
+    return state.copy(
+        availableCategories = categories.toImmutableList(),
+        selectedCategory = categories.first { it.type == type },
+        boardChips = chips.toImmutableList(), boardHint = hint,
+    )
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteCentralSchoolPartPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(NoticeWriterRole.CENTRAL_CORE).let {
+        it.copy(selectedSchool = it.schoolList.first(), selectedPart = UserPart.WEB_PRODUCT_ENGINEER)
+    })
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteOperatingPastPartPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(
+        NoticeWriterRole.CENTRAL_STAFF, operating = true, gisuId = 9,
+    ).let { it.copy(selectedChapter = it.chapterList.first(), selectedPart = UserPart.PLAN) })
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteEducationChallengerPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(
+        NoticeWriterRole.CENTRAL_STAFF,
+    ).copy(selectedPart = UserPart.PLAN))
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 900)
+@Composable
+internal fun NoticeWriteOperatingAllGisuPreview() {
+    NoticeWriteScreen(uiState = centralChallengerPreviewState(
+        NoticeWriterRole.CENTRAL_STAFF, operating = true, type = WriteCategoryType.ALL_GISU,
+    ))
 }

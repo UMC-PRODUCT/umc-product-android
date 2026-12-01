@@ -5,13 +5,16 @@ import com.umc.component.base.BaseViewModel
 import com.umc.component.base.UiEvent
 import com.umc.component.base.UiState
 import com.umc.component.theme.AppStrings
+import com.umc.domain.model.base.ApiState
 import com.umc.domain.model.enums.NoticeVoteStatus
+import com.umc.domain.model.enums.ResourceType
 import com.umc.domain.model.enums.UserPart
 import com.umc.domain.model.notice.ChallengerReadInfo
 import com.umc.domain.model.notice.NoticeDetail
 import com.umc.domain.model.notice.NoticeReadStatistics
 import com.umc.domain.model.notice.NoticeVoteOption
 import com.umc.domain.model.notice.NoticeVoteParticipant
+import com.umc.domain.usecase.GetAuthAccessUseCase
 import com.umc.domain.usecase.GetGisuInfoUseCase
 import com.umc.domain.usecase.appDataStore.GetUserInfoUseCase
 import com.umc.domain.usecase.member.GetMemberProfileUseCase
@@ -28,8 +31,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 
 @HiltViewModel
@@ -46,32 +55,65 @@ class NoticeDetailViewModel @Inject constructor(
     private val deleteNoticeUseCase: DeleteNoticeUseCase,
     private val markNoticeAsReadUseCase: MarkNoticeAsReadUseCase,
     private val getChapterListUseCase: GetChapterListUseCase,
+    private val getAuthAccessUseCase: GetAuthAccessUseCase,
 ) : BaseViewModel<NoticeDetailUiState, NoticeDetailEvent>(
     NoticeDetailUiState(),
 ) {
 
     private var noticeId: Long = 0L
+    private var detailRequestVersion = 0L
+    private var permissionRequestVersion = 0L
+    private var managementPermissionsJob: Job? = null
 
     // 투표 등으로 loadDetail이 다시 불려도 읽음 등록은 상세 진입당 한 번만 보낸다
     private var hasMarkedRead = false
 
+    // 상세를 한 번이라도 받아 왔는지. 회전·다크 모드 전환으로 Route가 다시 그려질 때 다시 받지 않기 위해 둔다
+    private var hasLoadedDetail = false
+
+    // 수정 화면에 다녀오면 바뀐 내용을 반영해야 하므로 돌아왔을 때 한 번 더 받는다
+    private var reloadOnReturn = false
+
     fun load(noticeId: Long) {
+        // 같은 공지를 이미 받았으면 스크롤 위치·선택 중인 투표 항목을 지키기 위해 다시 받지 않는다
+        if (noticeId == this.noticeId && hasLoadedDetail) return
         this.noticeId = noticeId
         loadDetail()
     }
 
+    /**
+     * 화면이 RESUMED가 될 때 부른다. 수정 화면에서 돌아오면 상세를, 그 외 복귀에서는 관리 권한만 다시 받는다.
+     * 컴포지션에 들어올 때 확인하면 취소될 수 있는 예측 뒤로 가기 미리보기에서 플래그가 소비돼 실제 복귀 때 갱신이 빠진다
+     */
+    fun onResumed() {
+        if (!reloadOnReturn) {
+            if (hasLoadedDetail && !uiState.value.isLoading) {
+                loadManagementPermissions(noticeId, detailRequestVersion)
+            }
+            return
+        }
+        reloadOnReturn = false
+        loadDetail()
+    }
+
     private fun loadDetail() = viewModelScope.launch {
-        if (noticeId <= 0L) {
-            emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_LOAD_FAIL))
+        val requestedNoticeId = noticeId
+        val requestVersion = ++detailRequestVersion
+        managementPermissionsJob?.cancel()
+        permissionRequestVersion++
+        updateState { copy(isLoading = true) }
+
+        if (requestedNoticeId <= 0L) {
+            emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_LOAD_FAIL, isSuccess = false))
             emitEvent(NoticeDetailEvent.MoveBack)
             return@launch
         }
 
-        updateState { copy(isLoading = true) }
-
         resultResponse(
-            response = getNoticeDetailUseCase(noticeId),
+            response = getNoticeDetailUseCase(requestedNoticeId),
             successCallback = { detail ->
+                if (requestVersion != detailRequestVersion) return@resultResponse
+                hasLoadedDetail = true
                 updateState {
                     copy(
                         detail = detail,
@@ -83,13 +125,15 @@ class NoticeDetailViewModel @Inject constructor(
                             ?: NoticeVoteStatus.OPEN,
                     )
                 }
+                loadManagementPermissions(requestedNoticeId, requestVersion)
                 markAsRead()
                 loadAuthorInfo(detail)
                 loadReceiverText(detail)
             },
             errorCallback = {
-                updateState { copy(isLoading = false) }
-                emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_LOAD_FAIL))
+                if (requestVersion != detailRequestVersion) return@resultResponse
+                updateState { withDetailLoadFailure(it) }
+                emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_LOAD_FAIL, isSuccess = false))
             },
         )
     }
@@ -141,7 +185,7 @@ class NoticeDetailViewModel @Inject constructor(
     }
 
     /**
-     * 작성자 여부 판단(메뉴/수신 확인 현황 노출 조건) 후 작성자 프로필 로드.
+     * 작성자 여부 판단(수신 확인 현황 노출 조건) 후 작성자 프로필 로드.
      *
      * memberId는 기수와 무관한 전역 식별자라 1순위로 비교한다.
      * challengerId는 기수마다 달라지므로 "최신 기수 하나"가 아니라
@@ -226,14 +270,20 @@ class NoticeDetailViewModel @Inject constructor(
                 emitEvent(
                     NoticeDetailEvent.ShowToast(
                         if (isRevote) AppStrings.NOTICE_DETAIL_VOTE_EDIT_SUCCESS
-                        else AppStrings.NOTICE_DETAIL_VOTE_SUCCESS
+                        else AppStrings.NOTICE_DETAIL_VOTE_SUCCESS,
+                        isSuccess = true,
                     )
                 )
                 loadDetail()
             },
             errorCallback = {
                 updateState { copy(isSubmittingVote = false) }
-                emitEvent(NoticeDetailEvent.ShowToast(it.message))
+                emitEvent(
+                    NoticeDetailEvent.ShowToast(
+                        it.message.ifBlank { AppStrings.NOTICE_DETAIL_VOTE_FAIL },
+                        isSuccess = false,
+                    )
+                )
             },
         )
     }
@@ -246,16 +296,31 @@ class NoticeDetailViewModel @Inject constructor(
         updateState { copy(isLoadingVoteParticipants = true) }
 
         val memberIds = vote.options.flatMap { it.selectedMemberIds }.distinct()
+        // 참여자마다 순서대로 부르면 인원에 비례해 늦어지므로 함께 부른다.
+        // 다만 한꺼번에 몰리지 않도록 동시에 보내는 요청 수는 제한한다
+        val semaphore = Semaphore(VOTE_PARTICIPANT_FETCH_CONCURRENCY)
+        val responses = coroutineScope {
+            memberIds.map { memberId ->
+                async { semaphore.withPermit { memberId to getMemberProfileUseCase(memberId) } }
+            }.awaitAll()
+        }
         val profiles = mutableMapOf<Long, NoticeVoteParticipant>()
-        memberIds.forEach { memberId ->
+        responses.forEach { (memberId, response) ->
             resultResponse(
-                response = getMemberProfileUseCase(memberId),
+                response = response,
                 successCallback = { member ->
                     profiles[memberId] = NoticeVoteParticipant(
                         memberId = member.id,
                         nickname = member.nickname,
                         name = member.name,
                         profileImageUrl = member.profileImageLink,
+                    )
+                },
+                // 프로필을 못 받은 참여자를 빼면 참여 인원이 실제보다 적게 보이므로 이름 대신 안내 문구로 남긴다
+                errorCallback = {
+                    profiles[memberId] = NoticeVoteParticipant(
+                        memberId = memberId,
+                        name = AppStrings.NOTICE_VOTE_UNKNOWN_PARTICIPANT,
                     )
                 },
             )
@@ -363,43 +428,103 @@ class NoticeDetailViewModel @Inject constructor(
             response = sendNoticeReminderUseCase(noticeId, targetIds),
             successCallback = {
                 updateState { copy(isSendingReminder = false, isReminderSent = true) }
-                emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_REMINDER_SUCCESS))
+                emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_REMINDER_SUCCESS, isSuccess = true))
             },
             errorCallback = {
                 updateState { copy(isSendingReminder = false) }
-                emitEvent(NoticeDetailEvent.ShowToast(it.message))
+                emitEvent(
+                    NoticeDetailEvent.ShowToast(
+                        it.message.ifBlank { AppStrings.NOTICE_DETAIL_REMINDER_FAIL },
+                        isSuccess = false,
+                    )
+                )
             },
         )
     }
 
     // ---------------------------------------------------------------
-    // 수정 / 삭제 (작성자 전용)
+    // 수정 / 삭제 (서버의 개별 권한 기준)
     // ---------------------------------------------------------------
 
+    private fun loadManagementPermissions(requestedNoticeId: Long, requestVersion: Long) {
+        managementPermissionsJob?.cancel()
+        val permissionVersion = ++permissionRequestVersion
+        // 상세 재조회·권한 갱신 중에는 메뉴 상태를 보존하고, 새 권한 응답이 도착하면 갱신한다.
+        managementPermissionsJob = viewModelScope.launch {
+            resultResponse(
+                response = getAuthAccessUseCase(ResourceType.NOTICE, requestedNoticeId),
+                successCallback = { access ->
+                    if (requestVersion != detailRequestVersion ||
+                        permissionVersion != permissionRequestVersion
+                    ) return@resultResponse
+                    updateState {
+                        withManagementPermissionResult(requestedNoticeId, ApiState.Success(access))
+                    }
+                },
+                errorCallback = {
+                    if (requestVersion != detailRequestVersion ||
+                        permissionVersion != permissionRequestVersion
+                    ) return@resultResponse
+                    updateState { withManagementPermissionResult(requestedNoticeId, ApiState.Fail(it)) }
+                },
+            )
+        }
+    }
+
     fun onClickEdit() {
+        val state = uiState.value
+        if (!state.canEdit || state.isLoading || state.isDeleting || noticeId <= 0L) return
+        reloadOnReturn = true
         emitEvent(NoticeDetailEvent.MoveToEdit(noticeId))
     }
 
     fun onClickDelete() = viewModelScope.launch {
+        val state = uiState.value
+        if (!state.canDelete || state.isLoading || state.isDeleting || noticeId <= 0L) return@launch
+        val requestedNoticeId = noticeId
+        updateState { copy(isDeleting = true) }
         resultResponse(
-            response = deleteNoticeUseCase(noticeId),
+            response = deleteNoticeUseCase(requestedNoticeId),
             successCallback = {
-                emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_DELETE_SUCCESS))
+                // 진행 중인 상세·권한 응답이 삭제 성공 뒤 메뉴를 다시 열지 못하게 한다.
+                detailRequestVersion++
+                permissionRequestVersion++
+                managementPermissionsJob?.cancel()
+                updateState { copy(isLoading = false, isDeleting = false, canEdit = false, canDelete = false) }
+                emitEvent(NoticeDetailEvent.ShowToast(AppStrings.NOTICE_DETAIL_DELETE_SUCCESS, isSuccess = true))
                 // 목록이 삭제를 반영하도록 단순 뒤로가기와 구분해 알린다
                 emitEvent(NoticeDetailEvent.Deleted)
             },
             errorCallback = {
-                emitEvent(NoticeDetailEvent.ShowToast(it.message))
+                updateState { copy(isDeleting = false) }
+                // 일시적 삭제 실패에는 재시도할 메뉴를 유지하고, 서버 권한을 다시 확인한다.
+                updateState { withManagementPermissionResult(requestedNoticeId, ApiState.Fail(it)) }
+                if (!uiState.value.isLoading) {
+                    loadManagementPermissions(requestedNoticeId, detailRequestVersion)
+                }
+                emitEvent(
+                    NoticeDetailEvent.ShowToast(
+                        it.message.ifBlank { AppStrings.NOTICE_DETAIL_DELETE_FAIL },
+                        isSuccess = false,
+                    )
+                )
             },
         )
     }
 
+    private companion object {
+        /** 투표 참여자 프로필을 동시에 요청하는 최대 개수 */
+        const val VOTE_PARTICIPANT_FETCH_CONCURRENCY = 4
+    }
 }
 
 data class NoticeDetailUiState(
     val detail: NoticeDetail = NoticeDetail(),
     val isLoading: Boolean = true,
     val isAuthor: Boolean = false,
+    val canEdit: Boolean = false,
+    val canDelete: Boolean = false,
+    val isDeleting: Boolean = false,
     val authorName: String = "",
     val authorProfileImageUrl: String = "",
     val selectedOptionIds: ImmutableList<Long> = persistentListOf(),
@@ -439,7 +564,8 @@ sealed interface NoticeDetailEvent : UiEvent {
     data object MoveBack : NoticeDetailEvent
     data object Deleted : NoticeDetailEvent
     data class MoveToEdit(val noticeId: Long) : NoticeDetailEvent
-    data class ShowToast(val message: String) : NoticeDetailEvent
+    /** [isSuccess]가 true면 성공 아이콘, false면 실패 아이콘으로 띄운다 */
+    data class ShowToast(val message: String, val isSuccess: Boolean) : NoticeDetailEvent
 }
 
 /** 투표 현황 시트에 표시할 옵션별 참여자 묶음 */

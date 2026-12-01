@@ -1,5 +1,6 @@
 package com.umc.presentation.notice.search
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,9 +53,11 @@ import com.umc.component.theme.main500
 import com.umc.component.theme.grey800
 import com.umc.component.theme.grey900
 import com.umc.component.theme.grey950
+import com.umc.domain.model.notice.NoticeSummary
+import com.umc.domain.model.notice.NoticeTarget
 import com.umc.presentation.notice.NoticeCard
+import com.umc.presentation.notice.NoticeNextPageItem
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.flow.collectLatest
 import com.umc.component.base.CollectUiEvents
 
 @Composable
@@ -78,6 +81,11 @@ fun NoticeSearchRoute(
         when (event) {
             is NoticeSearchEvent.MoveToDetailEvent -> navigateToDetail(event.noticeId)
         }
+    }
+
+    // 결과 화면의 상단 뒤로가기와 같게, 시스템 뒤로가기도 검색 화면을 나가지 않고 검색어 입력으로 돌아간다
+    BackHandler(enabled = uiState.isResultMode) {
+        viewModel.backToSearchMode()
     }
 
     if (uiState.isResultMode) {
@@ -238,6 +246,8 @@ fun NoticeSearchResultScreen(
     onClickNotice: (Long) -> Unit = {},
     onLoadNextPage: () -> Unit = {},
 ) {
+    val isEmptyPageRetry = uiState.resultList.isEmpty() && uiState.isNextPageError
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -286,7 +296,7 @@ fun NoticeSearchResultScreen(
                 }
             }
 
-            uiState.errorMessage != null && uiState.resultList.isEmpty() -> {
+            uiState.errorMessage != null && uiState.resultList.isEmpty() && !uiState.isNextPageError -> {
                 NoticeSearchMessage(
                     modifier = Modifier.weight(1f),
                     title = AppStrings.NOTICE_SEARCH_ERROR,
@@ -294,7 +304,7 @@ fun NoticeSearchResultScreen(
                 )
             }
 
-            uiState.resultList.isEmpty() -> {
+            uiState.resultList.isEmpty() && !uiState.isNextPageError -> {
                 NoticeSearchMessage(
                     modifier = Modifier.weight(1f),
                     title = AppStrings.NOTICE_SEARCH_EMPTY_TITLE,
@@ -305,8 +315,12 @@ fun NoticeSearchResultScreen(
             else -> {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        bottom = if (isEmptyPageRetry) 0.dp else 24.dp,
+                    ),
+                    verticalArrangement = if (isEmptyPageRetry) Arrangement.Center else Arrangement.spacedBy(16.dp),
                 ) {
                     items(
                         items = uiState.resultList,
@@ -319,12 +333,13 @@ fun NoticeSearchResultScreen(
                         )
                     }
 
-                    // 마지막 아이템 노출 시 다음 페이지 로드
+                    // 마지막 아이템 노출 시 다음 페이지 로드. 실패하면 다시 시도 버튼으로 바뀐다
                     if (!uiState.isLastPage) {
                         item {
-                            LaunchedEffect(Unit) {
-                                onLoadNextPage()
-                            }
+                            NoticeNextPageItem(
+                                isError = uiState.isNextPageError,
+                                onLoadNextPage = onLoadNextPage,
+                            )
                         }
                     }
                 }
@@ -361,7 +376,7 @@ private fun NoticeSearchMessage(
 
 @Preview(showBackground = true)
 @Composable
-private fun NoticeSearchScreenPreview() {
+internal fun NoticeSearchScreenPreview() {
     NoticeSearchScreen(
         uiState = NoticeSearchUiState(
             recentSearchList = persistentListOf("중앙", "해커톤"),
@@ -371,11 +386,51 @@ private fun NoticeSearchScreenPreview() {
 
 @Preview(showBackground = true)
 @Composable
-private fun NoticeSearchResultScreenPreview() {
+internal fun NoticeSearchResultScreenPreview() {
     NoticeSearchResultScreen(
         uiState = NoticeSearchUiState(
             query = "중앙 해커톤",
             isResultMode = true,
+        ),
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeSearchResultEmptyPageRetryPreview() {
+    NoticeSearchResultScreen(
+        uiState = NoticeSearchUiState(
+            query = "중앙 해커톤",
+            isResultMode = true,
+            errorMessage = "네트워크 연결을 확인해 주세요",
+            isNextPageError = true,
+        ),
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeSearchResultScreenPageRetryPreview() {
+    NoticeSearchResultScreen(
+        uiState = NoticeSearchUiState(
+            query = "중앙 해커톤",
+            isResultMode = true,
+            resultList = persistentListOf(
+                NoticeSummary(
+                    id = 1L,
+                    title = "정기 세션 안내",
+                    content = "이번 주 정기 세션 일정을 확인해 주세요.",
+                    shouldSendNotification = false,
+                    viewCount = 10,
+                    createdAt = "2026-01-01T00:00:00Z",
+                    targetInfo = NoticeTarget(targetGisuId = 1),
+                    authorChallengerId = 1L,
+                    authorNickname = "운영진",
+                    authorName = "작성자",
+                ),
+            ),
+            errorMessage = "네트워크 연결을 확인해 주세요",
+            isNextPageError = true,
         ),
     )
 }

@@ -32,6 +32,14 @@ class SupportedAppLinksTest {
             .forEach { assertTrue(it, isSupportedAppLink(it)) }
     }
 
+    @Test fun acceptsOnlySupportedNoticeTargets() {
+        assertTrue(isSupportedAppLink("umc://notice/42"))
+        assertTrue(isSupportedAppLink("umc://notice/${Long.MAX_VALUE}"))
+        assertFalse(isSupportedAppLink("umc://notice/9223372036854775808"))
+        assertFalse(isSupportedAppLink("umc://notice/42/"))
+        assertFalse(isSupportedAppLink("umc://notice/42?noticeId=43"))
+    }
+
     @Test fun rejectsUnsupportedHostPathAndMissingOrInvalidIds() {
         listOf("https://play.google.com/store/apps/details?id=com.umc.product", "umc://other/42",
             "umc://thread", "umc://thread/42/43", "umc://thread?threadId=0", "umc://card?memberId=-1",

@@ -1,6 +1,5 @@
 package com.umc.presentation.notice.detail
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,12 +11,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -25,7 +27,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -49,10 +49,16 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.umc.domain.model.enums.UserPart
 import com.umc.component.R
+import com.umc.component.component.LocalUToast
 import com.umc.component.component.UText
+import com.umc.component.component.UToastOverlay
+import com.umc.component.component.UToastState
 import com.umc.component.theme.AppStrings
 import com.umc.component.theme.UmcTypographyTokens
 import com.umc.component.theme.green600
@@ -79,7 +85,6 @@ import com.umc.presentation.notice.NoticeTags
 import com.umc.presentation.notice.formatNoticeDate
 import com.umc.presentation.notice.write.MarkdownRenderer
 import com.umc.presentation.notice.write.drawMarkdownQuoteBars
-import kotlinx.coroutines.flow.collectLatest
 import com.umc.component.base.CollectUiEvents
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,7 +97,8 @@ fun NoticeDetailRoute(
     onDeleted: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    // 삭제 성공·잘못된 공지처럼 토스트 직후 화면을 떠나는 경우에도 남도록 앱 공용 토스트를 쓴다
+    val toast = LocalUToast.current
 
     var showReadStatusSheet by remember { mutableStateOf(false) }
     var showVoteStatusScreen by remember { mutableStateOf(false) }
@@ -101,6 +107,10 @@ fun NoticeDetailRoute(
     LaunchedEffect(noticeId) {
         viewModel.load(noticeId)
     }
+    // 수정 후 다시 받기는 RESUMED에서만 확인한다. 예측 뒤로 가기 미리보기는 RESUMED 없이 컴포지션만 다시 만든다
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onResumed()
+    }
 
     CollectUiEvents(viewModel.uiEvent) { event ->
         when (event) {
@@ -108,7 +118,7 @@ fun NoticeDetailRoute(
             NoticeDetailEvent.Deleted -> onDeleted()
             is NoticeDetailEvent.MoveToEdit -> navigateToEdit(event.noticeId)
             is NoticeDetailEvent.ShowToast -> {
-                Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
+                toast.show(event.message, if (event.isSuccess) UToastState.CHECK else UToastState.ERROR)
             }
         }
     }
@@ -145,15 +155,26 @@ fun NoticeDetailRoute(
             sheetState = readStatusSheetState,
             containerColor = grey50(),
         ) {
-            NoticeReadStatusSheetContent(
-                statistics = uiState.readStatistics,
-                unreadList = uiState.unreadList,
-                readList = uiState.readList,
-                isReminderSent = uiState.isReminderSent,
-                isSendingReminder = uiState.isSendingReminder,
-                onLoadMore = viewModel::loadMoreReadStatus,
-                onClickSendReminder = viewModel::onClickSendReminder,
-            )
+            // 바텀시트는 별도 창이라 화면 쪽 앱 토스트가 시트에 가려진다. 재알림 결과 토스트가 보이게 시트 안에서도 그린다
+            Box(modifier = Modifier.fillMaxWidth()) {
+                NoticeReadStatusSheetContent(
+                    statistics = uiState.readStatistics,
+                    unreadList = uiState.unreadList,
+                    readList = uiState.readList,
+                    isReminderSent = uiState.isReminderSent,
+                    isSendingReminder = uiState.isSendingReminder,
+                    onLoadMore = viewModel::loadMoreReadStatus,
+                    onClickSendReminder = viewModel::onClickSendReminder,
+                )
+                UToastOverlay(
+                    controller = toast,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(bottom = 24.dp),
+                )
+            }
         }
     }
 }
@@ -176,7 +197,7 @@ fun NoticeDetailScreen(
             .fillMaxSize()
             .background(grey50()),
     ) {
-        // 상단 바: 뒤로가기 + 타이틀 + (작성자 전용) 케밥 메뉴
+        // 상단 바: 뒤로가기 + 타이틀 + (관리 권한이 있는 경우) 케밥 메뉴
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -202,8 +223,11 @@ fun NoticeDetailScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            if (uiState.isAuthor) {
+            if (!uiState.isLoading && (uiState.canEdit || uiState.canDelete)) {
                 NoticeDetailMenu(
+                    canEdit = uiState.canEdit,
+                    canDelete = uiState.canDelete,
+                    enabled = !uiState.isDeleting,
                     onClickEdit = onClickEdit,
                     onClickDelete = onClickDelete,
                 )
@@ -230,8 +254,8 @@ fun NoticeDetailScreen(
         ) {
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 수신 대상 태그 (목록 카드와 동일)
-            NoticeTags(target = detail.targetInfo)
+            // 필독·수신 대상 태그 (목록 카드와 동일)
+            NoticeTags(target = detail.targetInfo, mustRead = detail.mustRead)
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -277,32 +301,40 @@ fun NoticeDetailScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 본문 (작성 화면과 동일한 마크다운 렌더링)
+            // 본문 (읽기 전용 마크다운 렌더링: 링크 마커 숨김·클릭·Plain URL 자동 링크·본문 복사 지원)
+            val uriHandler = LocalUriHandler.current
             val markerColor = grey400()
             val linkColor = main500()
             val quoteBarColor = grey300()
-            val markdownRenderer = remember(markerColor, linkColor) {
-                MarkdownRenderer(markerColor = markerColor, linkColor = linkColor)
+            val markdownRenderer = remember(markerColor, linkColor, uriHandler) {
+                MarkdownRenderer(
+                    markerColor = markerColor,
+                    linkColor = linkColor,
+                    isReadOnly = true,
+                    onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+                )
             }
             val rendered = remember(detail.content, markdownRenderer) {
                 markdownRenderer.render(detail.content)
             }
             var bodyTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-            Text(
-                text = rendered.transformed.text,
-                onTextLayout = { bodyTextLayout = it },
-                // 인용구 세로선은 좌측 여백(음수 x)에 그려 본문 위치를 그대로 둔다
-                modifier = Modifier.drawBehind {
-                    bodyTextLayout?.let { layout ->
-                        drawMarkdownQuoteBars(layout, rendered.quoteBlocks, quoteBarColor)
-                    }
-                },
-                style = UmcTypographyTokens.Subheadline.copy(
-                    color = grey950(),
-                    lineHeight = TextUnit.Unspecified,
-                ),
-            )
+            SelectionContainer {
+                UText(
+                    text = rendered.transformed.text,
+                    onTextLayout = { bodyTextLayout = it },
+                    // 인용구 세로선은 좌측 여백(음수 x)에 그려 본문 위치를 그대로 둔다
+                    modifier = Modifier.drawBehind {
+                        bodyTextLayout?.let { layout ->
+                            drawMarkdownQuoteBars(layout, rendered.quoteBlocks, quoteBarColor)
+                        }
+                    },
+                    style = UmcTypographyTokens.Subheadline.copy(
+                        color = grey950(),
+                        lineHeight = TextUnit.Unspecified,
+                    ),
+                )
+            }
 
             // 첨부 이미지
             val isInspectionMode = LocalInspectionMode.current
@@ -366,9 +398,12 @@ fun NoticeDetailScreen(
     }
 }
 
-/** 작성자 전용 케밥 메뉴 (수정하기/삭제하기) */
+/** 서버가 허용한 수정·삭제 항목만 표시한다. */
 @Composable
 private fun NoticeDetailMenu(
+    canEdit: Boolean,
+    canDelete: Boolean,
+    enabled: Boolean,
     onClickEdit: () -> Unit = {},
     onClickDelete: () -> Unit = {},
 ) {
@@ -378,34 +413,38 @@ private fun NoticeDetailMenu(
         Icon(
             modifier = Modifier
                 .padding(12.dp)
-                .clickable { isMenuVisible = true },
+                .clickable(enabled = enabled) { isMenuVisible = true },
             painter = painterResource(id = R.drawable.ic_menu_kebab),
             contentDescription = null,
             tint = grey950(),
         )
 
         DropdownMenu(
-            expanded = isMenuVisible,
+            expanded = isMenuVisible && enabled,
             onDismissRequest = { isMenuVisible = false },
             containerColor = grey50(),
             shape = RoundedCornerShape(16.dp),
         ) {
-            NoticeDetailMenuItem(
-                label = AppStrings.NOTICE_DETAIL_MENU_EDIT,
-                iconRes = R.drawable.ic_edit,
-                color = grey950(),
-            ) {
-                isMenuVisible = false
-                onClickEdit()
+            if (canEdit) {
+                NoticeDetailMenuItem(
+                    label = AppStrings.NOTICE_DETAIL_MENU_EDIT,
+                    iconRes = R.drawable.ic_edit,
+                    color = grey950(),
+                ) {
+                    isMenuVisible = false
+                    onClickEdit()
+                }
             }
 
-            NoticeDetailMenuItem(
-                label = AppStrings.NOTICE_DETAIL_MENU_DELETE,
-                iconRes = R.drawable.ic_trash_can,
-                color = red500(),
-            ) {
-                isMenuVisible = false
-                onClickDelete()
+            if (canDelete) {
+                NoticeDetailMenuItem(
+                    label = AppStrings.NOTICE_DETAIL_MENU_DELETE,
+                    iconRes = R.drawable.ic_trash_can,
+                    color = red500(),
+                ) {
+                    isMenuVisible = false
+                    onClickDelete()
+                }
             }
         }
     }
@@ -588,16 +627,21 @@ private fun NoticeReadStatusBar(
 
 @Preview(showBackground = true)
 @Composable
-private fun NoticeDetailScreenPreview() {
+internal fun NoticeDetailScreenPreview() {
     NoticeDetailScreen(
         uiState = NoticeDetailUiState(
             detail = NoticeDetail(
                 id = 1L,
                 title = "[필독] 12기 활동 규정 안내",
                 content = "안녕하세요. 운영진입니다.\n[필독] 12기 활동 규정 안내에 대해 안내드립니다.\n\n자세한 내용은 첨부파일을 확인해주세요.\n문의사항은 운영진에게 연락 바랍니다.\n감사합니다.",
-                targetInfo = NoticeTarget(targetGisuId = 1),
+                mustRead = true,
+                targetInfo = NoticeTarget(
+                    targetGisuId = 1,
+                    targetChapterId = 1,
+                    targetParts = listOf(UserPart.WEB_PRODUCT_ENGINEER.serverValue),
+                ),
                 viewCount = 100,
-                createdAt = "2026-01-01T00:00:00",
+                createdAt = "2026-01-01T00:00:00Z",
                 vote = NoticeVote(
                     voteId = 1L,
                     title = "회식 메뉴 투표",
@@ -610,10 +654,26 @@ private fun NoticeDetailScreenPreview() {
             ),
             isLoading = false,
             isAuthor = true,
+            canEdit = true,
+            canDelete = true,
             authorName = "운영진",
             receiverText = "수신대상: 12기/전체",
             voteStatus = NoticeVoteStatus.OPEN,
             readStatistics = NoticeReadStatistics(totalCount = 1000, readCount = 801, unreadCount = 199, readRate = 80.0),
+        ),
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+internal fun NoticeDetailSuperAdminPreview() {
+    NoticeDetailScreen(
+        uiState = NoticeDetailUiState(
+            detail = NoticeDetail(id = 1L, title = "다른 작성자의 공지"),
+            isLoading = false,
+            canEdit = true,
+            canDelete = true,
+            authorName = "작성자",
         ),
     )
 }

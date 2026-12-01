@@ -14,6 +14,7 @@ class GetChallengerListUseCase @Inject constructor(
         schoolId: Long?,
         gisuId: Long?,
         keyword: String? = null,
-        part: String? = null
-    ): ApiState<ChallengerList> = repository.getChallengerList(cursor, size, schoolId, gisuId, keyword, part)
+        part: String? = null,
+        chapterId: Long? = null,
+    ): ApiState<ChallengerList> = repository.getChallengerList(cursor, size, schoolId, gisuId, keyword, part, chapterId)
 }
