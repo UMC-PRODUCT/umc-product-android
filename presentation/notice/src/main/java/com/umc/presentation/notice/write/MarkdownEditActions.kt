@@ -66,7 +66,7 @@ object MarkdownEditActions {
 
     /** 붙여넣기(2글자 이상 일괄 삽입) 시 개행·ZWS·불릿 기호·레거시 공백 마커를 정규화한다 */
     private fun normalizePaste(previous: TextFieldValue, current: TextFieldValue): TextFieldValue? {
-        if (!current.selection.collapsed) return null
+        if (!current.selection.collapsed || previous.composition != null || current.composition != null) return null
         val replaceStart = previous.selection.min
         val replaceEnd = previous.selection.max
         val prefix = previous.text.substring(0, replaceStart)

@@ -1,5 +1,8 @@
 package com.umc.presentation.notice.write
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -28,6 +31,64 @@ class MarkdownWriteSerializerTest {
             assertEquals("$marker$body$marker", normalizeLegacyWhitespaceMarkers("$marker$body$marker"))
             assertEquals(" $marker$body$marker ", normalizeLegacyWhitespaceMarkers("$marker $body $marker"))
         }
+    }
+
+    @Test fun `커밋된 선택 범위는 인접한 여는 마커와 닫는 마커를 포함하지 않는다`() {
+        val renderer = MarkdownVisualTransformation(Color.Gray, Color.Blue)
+
+        // 사례 1: `a` 뒤 굵게 `b`에서 `a`만 선택해 치환
+        val adjacent = MarkdownEditorState(
+            TextFieldValue("ab", TextRange(2)),
+            MarkdownEditorFormatting(runs = listOf(MarkdownManagedRun(1, 2, setOf(MarkdownStyle.BOLD)))),
+        ).change(TextFieldValue("ab", TextRange(0, 1)))
+        assertEquals("a**b**", adjacent.value.text)
+        assertEquals(TextRange(0, 1), adjacent.value.selection)
+        val replacedA = adjacent.change(
+            adjacent.value.copy(
+                text = adjacent.value.text.replaceRange(0, 1, "Z"),
+                selection = TextRange(1),
+            ),
+        )
+        assertEquals("Z**b**", replacedA.value.text)
+        assertEquals("Zb", renderer.parse(replacedA.value.text).transformed.text.text)
+
+        // 사례 2: 굵게 `abc` 전체 선택 후 치환
+        val full = MarkdownEditorState(
+            TextFieldValue("abc", TextRange(3)),
+            MarkdownEditorFormatting(runs = listOf(MarkdownManagedRun(0, 3, setOf(MarkdownStyle.BOLD)))),
+        ).change(TextFieldValue("abc", TextRange(0, 3)))
+        assertEquals("**abc**", full.value.text)
+        assertEquals(TextRange(2, 5), full.value.selection)
+        val replacedAll = full.change(
+            full.value.copy(
+                text = full.value.text.replaceRange(2, 5, "x"),
+                selection = TextRange(3),
+            ),
+        )
+        assertEquals("**x**", replacedAll.value.text)
+        assertEquals("x", renderer.parse(replacedAll.value.text).transformed.text.text)
+    }
+
+    @Test fun `관리 구간 직전 백슬래시와 별표 기울임 전환의 리터럴 밑줄을 보존한다`() {
+        val backslash = MarkdownWriteSerializer.serialize(
+            "C:\\a",
+            listOf(MarkdownManagedRun(3, 4, setOf(MarkdownStyle.BOLD))),
+        )
+        assertEquals("C:\\\\**a**", backslash.text)
+        assertEquals("C:\\a", MarkdownParser.plainText(backslash.text))
+
+        val italic = MarkdownWriteSerializer.serialize(
+            "*a_b*x",
+            listOf(MarkdownManagedRun(5, 6, setOf(MarkdownStyle.BOLD))),
+        )
+        assertEquals("_a\\_b_**x**", italic.text)
+        assertEquals("a_bx", MarkdownParser.plainText(italic.text))
+    }
+
+    @Test fun `IME 조합 중인 다문자 변경은 붙여넣기 정규화를 건너뛴다`() {
+        val incoming = TextFieldValue("• 안", TextRange(3), TextRange(0, 3))
+        val result = MarkdownEditActions.processContentChange(TextFieldValue(), incoming)
+        assertEquals(incoming, result)
     }
 
 }

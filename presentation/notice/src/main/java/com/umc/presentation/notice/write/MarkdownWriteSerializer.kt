@@ -6,11 +6,20 @@ import androidx.compose.ui.text.input.TextFieldValue
 /** 문서 문자열의 좌표를 유지하는, 편집기가 실제로 적용한 서식 구간. */
 data class MarkdownManagedRun(val start: Int, val end: Int, val styles: Set<MarkdownStyle>)
 
-internal data class MarkdownSerialized(val text: String, val offsets: IntArray) {
+internal data class MarkdownSerialized(
+    val text: String,
+    val offsets: IntArray,
+    val endOffsets: IntArray = offsets,
+) {
     fun map(offset: Int): Int = offsets[offset.coerceIn(offsets.indices)]
-    fun value(original: TextFieldValue): TextFieldValue = TextFieldValue(
-        text, TextRange(map(original.selection.start), map(original.selection.end)),
-    )
+    fun mapEnd(offset: Int): Int = endOffsets[offset.coerceIn(endOffsets.indices)]
+    fun value(original: TextFieldValue): TextFieldValue {
+        val sel = original.selection
+        if (sel.collapsed) return TextFieldValue(text, TextRange(map(sel.start)))
+        val min = map(sel.min)
+        val max = mapEnd(sel.max).coerceAtLeast(min)
+        return TextFieldValue(text, if (sel.start <= sel.end) TextRange(min, max) else TextRange(max, min))
+    }
 }
 
 /** 사용자 리터럴을 추측해서 지우지 않고 인식된 서식과 명시적 관리 구간만 직렬화한다. */
@@ -46,7 +55,10 @@ internal object MarkdownWriteSerializer {
             while (at < end) {
                 val managed = runs.lastOrNull { at in it.start until it.end }
                 val inCode = inherited.any { it.kind == InlineTokenKind.CODE }
-                val next = if (managed == null && raw[at] == '\\' && at + 1 < end) at + 2 else at + 1
+                val nextIsManaged = at + 1 < end && runs.any { at + 1 in it.start until it.end }
+                val isEscapedPair = raw[at] == '\\' && at + 1 < end &&
+                    (if (inCode) raw[at + 1] == '\\' || raw[at + 1] == '`' else raw[at + 1] in MARKDOWN_ESCAPABLE_CHARS)
+                val next = if (managed == null && !nextIsManaged && isEscapedPair) at + 2 else at + 1
                 var wrappers = inherited
                 var text = raw.substring(at, next)
                 if (managed != null) {
@@ -145,11 +157,17 @@ internal object MarkdownWriteSerializer {
             index++
         }
         val canonical = adjusted.mapIndexed { at, piece ->
-            piece.copy(wrappers = piece.wrappers.map { wrapper ->
-                if (alternateItalic[at] && wrapper.kind == InlineTokenKind.ITALIC_ASTERISK && wrapper.open == "*") {
-                    wrapper.copy(open = "_", close = "_")
-                } else wrapper
-            })
+            val converted = alternateItalic[at] && piece.wrappers.any { it.kind == InlineTokenKind.ITALIC_ASTERISK && it.open == "*" }
+            // 별표 기울임을 밑줄 기울임으로 바꿀 때 본문의 미이스케이프 밑줄이 닫는 마커가 되지 않게 보호한다.
+            val text = if (converted && piece.text == "_") "\\_" else piece.text
+            piece.copy(
+                text = text,
+                wrappers = piece.wrappers.map { wrapper ->
+                    if (alternateItalic[at] && wrapper.kind == InlineTokenKind.ITALIC_ASTERISK && wrapper.open == "*") {
+                        wrapper.copy(open = "_", close = "_")
+                    } else wrapper
+                },
+            )
         }
         val protected = canonical.toMutableList()
         index = 0
@@ -168,6 +186,8 @@ internal object MarkdownWriteSerializer {
         }
         val output = StringBuilder()
         val offsets = IntArray(raw.length + 1) { -1 }
+        val endOffsets = IntArray(raw.length + 1) { -1 }
+        endOffsets[0] = 0
         var active = emptyList<Wrapper>()
         protected.forEach { piece ->
             var common = 0
@@ -177,15 +197,21 @@ internal object MarkdownWriteSerializer {
             active = piece.wrappers
             offsets[piece.start] = output.length
             output.append(piece.text)
-            for (i in piece.start + 1..piece.end) offsets[i] = output.length
+            for (i in piece.start + 1..piece.end) {
+                offsets[i] = output.length
+                endOffsets[i] = output.length
+            }
         }
         active.asReversed().forEach { appendMarkdownBoundary(output, it.close) }
         offsets[raw.length] = output.length
+        if (endOffsets[raw.length] < 0) endOffsets[raw.length] = output.length
         var previous = 0
+        var previousEnd = 0
         offsets.indices.forEach { i ->
             if (offsets[i] < 0) offsets[i] = previous else previous = offsets[i]
+            if (endOffsets[i] < 0) endOffsets[i] = previousEnd else previousEnd = endOffsets[i]
         }
-        return MarkdownSerialized(output.toString(), offsets)
+        return MarkdownSerialized(output.toString(), offsets, endOffsets)
     }
 
     private fun cleanWhitespaceTokens(raw: String): MarkdownSerialized {
