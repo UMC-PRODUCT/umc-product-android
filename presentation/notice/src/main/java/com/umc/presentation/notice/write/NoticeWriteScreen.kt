@@ -617,8 +617,8 @@ fun NoticeWriteScreen(
             val linkColor = main500()
             val quoteBarColor = grey300()
             // 편집기와 인용구 세로선이 같은 파싱 결과를 공유하도록 렌더러를 하나만 둔다
-            val markdownRenderer = remember(markerColor, linkColor) {
-                MarkdownRenderer(markerColor = markerColor, linkColor = linkColor)
+            val markdownRenderer = remember(markerColor, linkColor, uiState.editorFormatting.runs) {
+                MarkdownRenderer(markerColor = markerColor, linkColor = linkColor, managedRuns = uiState.editorFormatting.runs)
             }
             val rendered = markdownRenderer.render(uiState.content.text)
             var contentTextLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -723,8 +723,8 @@ fun NoticeWriteScreen(
             onClickBullet = onClickBullet,
             onClickQuote = onClickQuote,
             // 커서 위치에서 켜져 있는 마크다운을 툴바에 표시하기 위해 매 입력마다 다시 계산한다
-            activeStyles = remember(uiState.content) {
-                MarkdownScanner.activeStyles(uiState.content)
+            activeStyles = remember(uiState.content, uiState.editorFormatting) {
+                uiState.editorState.activeStyles()
             },
             isAiEnabled = uiState.isAiRefineEnabled,
             onClickAiRefine = onClickAiRefine,

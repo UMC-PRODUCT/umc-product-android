@@ -14,23 +14,25 @@ class MarkdownReviewRegressionTest {
         MarkdownVisualTransformation(Color.Gray, Color.Blue, isReadOnly = readOnly).parse(raw).transformed.text
 
     @Test
-    fun `툴바로 시작한 굵게와 취소선은 끝 공백 입력과 해제 후에도 본문을 보존한다`() {
-        val toggles: List<(TextFieldValue) -> TextFieldValue> = listOf(MarkdownEditActions::toggleBold, MarkdownEditActions::toggleStrikethrough)
-        toggles.forEach { toggle ->
-            var value = toggle(TextFieldValue())
-            for (character in "공지 ") {
-                val at = value.selection.min
-                val incoming = value.copy(text = value.text.replaceRange(at, at, character.toString()), selection = TextRange(at + 1))
-                value = MarkdownEditActions.processContentChange(value, incoming)
+    fun `툴바로 시작한 굵게와 취소선은 상태로 표시하고 공백을 마커 밖에 저장한다`() {
+        listOf(MarkdownStyle.BOLD, MarkdownStyle.STRIKETHROUGH).forEach { style ->
+            var state = MarkdownEditorState().toggle(style)
+            fun type(text: String) {
+                text.forEach { character ->
+                    val value = state.value
+                    val at = value.selection.min
+                    state = state.change(value.copy(text = value.text.replaceRange(at, at, character.toString()), selection = TextRange(at + 1)))
+                }
             }
-            assertEquals("공지 ", render(value.text).text)
-            assertEquals(render(value.text).text, render(value.text, true).text)
-            val disabled = toggle(value)
-            val at = disabled.selection.min
-            val completed = disabled.text.replaceRange(at, at, "안내")
-            assertEquals("공지 안내", render(completed).text)
-            assertEquals(render(completed).text, render(completed, true).text)
-            assertEquals(completed, MarkdownEditActions.sanitizeForSubmit(completed))
+            type("공지 ")
+            val edit = MarkdownVisualTransformation(Color.Gray, Color.Blue, managedRuns = state.formatting.runs).parse(state.value.text).transformed.text
+            assertEquals("공지 ", edit.text)
+            assertTrue(edit.spanStyles.isNotEmpty())
+            state = state.toggle(style)
+            type("안내")
+            val marker = if (style == MarkdownStyle.BOLD) "**" else "~~"
+            assertEquals("${marker}공지$marker 안내", state.serialized().text)
+            assertEquals("공지 안내", render(state.serialized().text, true).text)
         }
     }
 
@@ -107,10 +109,12 @@ class MarkdownReviewRegressionTest {
     }
 
     @Test
-    fun `일반 문장의 앞 공백 취소선은 읽기에서 새 서식이 되지 않는다`() {
+    fun `앞 공백 취소선은 엄격한 편집 원문과 읽기 레거시 구제를 구분한다`() {
         val raw = "참여해 주세요~~ 감사합니다~~"
         assertEquals(raw, render(raw).text)
-        assertEquals(raw, render(raw, true).text)
+        val read = render(raw, true)
+        assertEquals("참여해 주세요 감사합니다", read.text)
+        assertTrue(read.spanStyles.any { it.item.textDecoration == androidx.compose.ui.text.style.TextDecoration.LineThrough })
     }
 
     @Test

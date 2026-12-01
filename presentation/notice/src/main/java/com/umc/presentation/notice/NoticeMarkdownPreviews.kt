@@ -2,6 +2,9 @@ package com.umc.presentation.notice
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import com.umc.presentation.notice.write.MarkdownEditorState
+import com.umc.presentation.notice.write.MarkdownStyle
 import androidx.compose.ui.tooling.preview.Preview
 import com.umc.domain.model.enums.NoticeWriterRole
 import com.umc.domain.model.notice.NoticeDetail
@@ -82,4 +85,35 @@ internal fun NoticeMarkdownCardPreview() {
             authorName = "운영진",
         ),
     )
+}
+
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+internal fun NoticeMarkdownLiteralPreview() {
+    NoticeWriteScreen(uiState = NoticeWriteUiState(
+        writerRole = NoticeWriterRole.CENTRAL_STAFF,
+        isEditMode = true,
+        title = "사용자 리터럴 보존",
+        content = TextFieldValue("tel 010-****-1234 name ____ end\n~~~~\n<u></u>"),
+    ))
+}
+
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+internal fun NoticeMarkdownPendingPreview() {
+    NoticeWriteScreen(uiState = NoticeWriteUiState(
+        writerRole = NoticeWriterRole.CENTRAL_STAFF, isEditMode = true, title = "빈 굵게 입력 대기",
+    ).withEditor(MarkdownEditorState().toggle(MarkdownStyle.BOLD)))
+}
+
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+internal fun NoticeMarkdownManagedPreview() {
+    val state = "공지 ".fold(MarkdownEditorState().toggle(MarkdownStyle.BOLD)) { editor, char ->
+        val text = editor.value.text + char
+        editor.change(TextFieldValue(text, TextRange(text.length)))
+    }
+    NoticeWriteScreen(uiState = NoticeWriteUiState(
+        writerRole = NoticeWriterRole.CENTRAL_STAFF, isEditMode = true, title = "공백이 있는 작성 중 서식",
+    ).withEditor(state))
 }

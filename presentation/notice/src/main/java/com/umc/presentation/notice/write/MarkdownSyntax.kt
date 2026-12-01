@@ -58,7 +58,7 @@ internal fun preprocessForReadOnly(raw: String): String =
 /**
  * 과거 저장된 `**일시: **`, `** **`, `~~취소 ~~`, `~~ ~~`처럼
  * 마커 안쪽에 공백이 붙은 레거시 표현을 파싱 전에 마커 바깥으로 분리한다.
- * 앞 공백만 붙은 문장은 리터럴로 보존한다. 단독 `*`/`_`도 일반 문장 훼손을 막기 위해 정규화하지 않는다.
+ * 단독 `*`/`_`는 일반 문장 훼손을 막기 위해 정규화하지 않는다.
  */
 internal fun normalizeLegacyWhitespaceMarkers(text: String): String {
     val result = StringBuilder(text.length)
@@ -73,22 +73,34 @@ internal fun normalizeLegacyWhitespaceMarkers(text: String): String {
 }
 
 private fun normalizeLegacyPlainSegment(text: String): String {
-    var result = text
-    listOf(LEGACY_BOLD_WHITESPACE to "**", LEGACY_STRIKE_WHITESPACE to "~~").forEach { (regex, marker) ->
-        val normalized = StringBuilder(result.length)
-        var cursor = 0
-        while (cursor < result.length) {
-            val match = regex.findUnescaped(result, cursor) ?: break
-            normalized.append(result, cursor, match.range.first)
-            val inner = match.groupValues[1]
-            val leadingOnly = inner.firstOrNull()?.isWhitespace() == true && inner.lastOrNull()?.isWhitespace() != true
-            normalized.append(if (leadingOnly) match.value else relocateEdgeSpaces(inner, marker))
-            cursor = match.range.last + 1
+    fun normalize(source: String, marker: String): String {
+        val output = StringBuilder(source.length)
+        var copied = 0
+        var search = 0
+        while (search < source.length) {
+            val open = source.indexOf(marker, search)
+            if (open < 0) break
+            search = open + marker.length
+            val boldRun = marker == "**" && (source.getOrNull(open - 1) == '*' || source.getOrNull(search) == '*')
+            if (isMarkdownEscaped(source, open) || boldRun) continue
+            var close = search
+            while (close < source.length && source[close] != '\n') {
+                if (source[close] == '\\' && close + 1 < source.length && source[close + 1] != '\n') close += 2
+                else if (source.startsWith(marker, close)) break
+                else close++
+            }
+            if (close >= source.length || source[close] == '\n' || close == search) continue
+            if (marker == "**" && source.getOrNull(close + marker.length) == '*') continue
+            output.append(source, copied, open)
+            output.append(relocateEdgeSpaces(source.substring(search, close), marker))
+            copied = close + marker.length
+            search = copied
         }
-        normalized.append(result, cursor, result.length)
-        result = normalized.toString()
+        output.append(source, copied, source.length)
+        return output.toString()
     }
-    return result
+    // 반복 정규식 대신 순차 탐색해 긴 본문에서도 JVM 스택을 소모하지 않는다.
+    return normalize(normalize(text, "**"), "~~")
 }
 
 private fun relocateEdgeSpaces(inner: String, marker: String): String {
@@ -161,8 +173,6 @@ internal fun trimTrailingUrlPunctuation(url: String): String {
 private val ALLOWED_LINK_SCHEMES = setOf("https", "http", "mailto", "tel")
 private val TRAILING_URL_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?')
 internal val PLAIN_URL_REGEX = Regex("""https?://[^\s<>]+""", RegexOption.IGNORE_CASE)
-private val LEGACY_BOLD_WHITESPACE = Regex("""(?<!\*)\*\*(?!\*)((?:\\.|(?!\*\*)[^\\\n])+)\*\*(?!\*)""")
-private val LEGACY_STRIKE_WHITESPACE = Regex("""~~((?:\\.|(?!~~)[^\\\n])+)~~""")
 
 
 internal val MARKDOWN_HIGHLIGHT_OPEN = Regex("""<mark(?:\s+color="[^"]*")?>""")

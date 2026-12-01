@@ -181,7 +181,7 @@ class MarkdownEditActionsTest {
             val current = TextFieldValue(raw + "\n", TextRange(raw.length + 1))
             assertEquals(raw, current, MarkdownEditActions.processContentChange(before, current))
         }
-        listOf("**word" to "**word**\n", "_word" to "_word_\n", "`https://a.dev`**word" to "`https://a.dev`**word**\n").forEach { (raw, expected) ->
+        listOf("**word" to "**word\n", "_word" to "_word\n", "`https://a.dev`**word" to "`https://a.dev`**word\n").forEach { (raw, expected) ->
             val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(raw.length)),
                 TextFieldValue(raw + "\n", TextRange(raw.length + 1)))
             assertEquals(raw, expected, result.text)
@@ -199,13 +199,14 @@ class MarkdownEditActionsTest {
     }
 
     @Test
-    fun `빈 서식뿐인 목록에서 Enter는 탈출하고 뒤에 본문이 있으면 이어간다`() {
+    fun `문자열로 쓴 빈 마커는 목록 본문으로 유지하고 완성 서식은 이어간다`() {
         listOf("- <u></u>" to 5, "– <u></u>" to 5, "1. <u></u>" to 6, "- ****" to 4,
             "- <mark></mark>" to 8).forEach { (raw, at) ->
             val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(at)),
                 TextFieldValue(raw.replaceRange(at, at, "\n"), TextRange(at + 1)))
-            assertEquals(raw, "", result.text)
-            assertEquals(TextRange(0), result.selection)
+            val prefix = if (raw.startsWith("1.")) "2. " else raw.take(2)
+            assertEquals(raw, raw.take(at) + "\n" + prefix + raw.drop(at), result.text)
+            assertEquals(TextRange(at + 1 + prefix.length), result.selection)
         }
         val raw = "- <u>abc</u>"
         val result = MarkdownEditActions.processContentChange(TextFieldValue(raw, TextRange(5)),
@@ -265,7 +266,7 @@ class MarkdownEditActionsTest {
             Triple("<mark><u>abc</u></mark>", 9, "\n<mark><u>abc</u></mark>"),
             Triple("`abc`", 1, "\n`abc`"),
             Triple("`abc`", 3, "`ab`\nc"),
-            Triple("****", 2, "\n"),
+            Triple("****", 2, "**\n**"),
         ).forEach { (raw, at, expected) ->
             val result = MarkdownEditActions.processContentChange(
                 TextFieldValue(raw, TextRange(at)),
@@ -320,12 +321,12 @@ class MarkdownEditActionsTest {
     }
 
     @Test
-    fun `여는 마커 직후 Enter는 본문 서식을 다음 줄로 보존하고 공백만 있는 미완성 마커는 걷어낸다`() {
+    fun `완성 서식의 시작 Enter는 서식을 옮기고 미완성 사용자 마커는 그대로 보존한다`() {
         listOf(
             Triple("**가나**", 2, "\n**가나**"),
-            Triple("**   ", 5, "   \n"),
+            Triple("**   ", 5, "**   \n"),
             Triple("<u>**가나**</u>", 5, "\n<u>**가나**</u>"),
-            Triple("**_   ", 6, "   \n"),
+            Triple("**_   ", 6, "**_   \n"),
         ).forEach { (raw, at, expected) ->
             val result = MarkdownEditActions.processContentChange(
                 TextFieldValue(raw, TextRange(at)),
@@ -392,10 +393,10 @@ class MarkdownEditActionsTest {
     }
 
     @Test
-    fun `끝 공백은 닫는 서식 밖으로 이동하고 코드 내부 공백은 유지한다`() {
+    fun `미완성 사용자 원문의 공백과 마커를 목록 Enter가 재작성하지 않는다`() {
         listOf(
-            "- **강조 " to "- **강조** \n- ",
-            "- `코드 " to "- `코드 `\n- ",
+            "- **강조 " to "- **강조 \n- ",
+            "- `코드 " to "- `코드 \n- ",
         ).forEach { (raw, expected) ->
             val result = MarkdownEditActions.processContentChange(
                 TextFieldValue(raw, TextRange(raw.length)),
@@ -470,13 +471,13 @@ class MarkdownEditActionsTest {
     }
 
     @Test
-    fun `목록 줄에서 열린 인라인 마커가 있으면 줄 끝에서 닫고 다음 목록 항목을 시작한다`() {
+    fun `목록의 미완성 사용자 마커는 닫지 않고 다음 항목만 시작한다`() {
         val prev = TextFieldValue("- **강조", TextRange(6))
         val cur = TextFieldValue("- **강조\n", TextRange(7))
 
         val result = MarkdownEditActions.processContentChange(prev, cur)
-        assertEquals("- **강조**\n- ", result.text)
-        assertEquals(TextRange(11), result.selection)
+        assertEquals("- **강조\n- ", result.text)
+        assertEquals(TextRange(9), result.selection)
     }
 
     @Test

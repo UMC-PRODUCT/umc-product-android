@@ -39,11 +39,11 @@ object MarkdownEditActions {
         raw.replace("\r\n", "\n").replace("\r", "\n").replace("\u200B", "")
 
     /**
-     * 전송 전 개행과 ZWS만 정규화한다.
-     * 마커의 생성 주체를 알 수 없으므로 빈 서식·공백 서식·고아 태그도 사용자 원문으로 보존한다.
+     * 개행·ZWS와 인식한 공백 전용 서식을 정규화한다.
+     * 리터럴 마커나 링크 URL을 빈 서식으로 추측해 삭제하지 않는다.
      */
     fun sanitizeForSubmit(raw: String): String =
-        normalizeEditorInput(raw)
+        MarkdownWriteSerializer.serialize(normalizeEditorInput(raw)).text
 
     /**
      * 에디터 입력 변화에 대한 통합 후처리기.
@@ -81,7 +81,7 @@ object MarkdownEditActions {
         val atLineStart = replaceStart == 0 || previous.text[replaceStart - 1] == '\n'
         val normalized = normalizePastedText(
             inserted, startsAtLineHead = atLineStart, prefix = prefix, suffix = suffix,
-            startsInsideCode = MarkdownScanner.openMarkersAt(previous.text, replaceStart).any { it.isCode },
+            startsInsideCode = MarkdownScanner.openMarkersAt(previous.text, replaceStart, includeUnfinished = true).any { it.isCode },
         )
         if (normalized == inserted) return null
 
@@ -146,7 +146,7 @@ object MarkdownEditActions {
      * 편집기에서 `\`가 숨겨진 이스케이프 시퀀스(`\*`, `\#`, `\.` 등)의 대상 문자를
      * 백스페이스로 지울 때 앞의 숨겨진 `\`도 함께 제거해 고아 `\` 잔존을 막는다.
      */
-    private fun deleteHiddenEscapeOnBackspace(
+    internal fun deleteHiddenEscapeOnBackspace(
         previous: TextFieldValue,
         current: TextFieldValue,
     ): TextFieldValue? {
@@ -405,23 +405,23 @@ object MarkdownEditActions {
         )
     }
 
-    /** 굵게 토글. 선택 편집은 기울임과 독립적으로 처리한다. */
+    /** 선택 영역의 굵게를 토글한다. 선택 없는 입력 대기는 MarkdownEditorState가 관리한다. */
     fun toggleBold(value: TextFieldValue): TextFieldValue =
-        if (value.selection.collapsed) deactivateOrInsert(value, "**", "**", MarkdownStyle.BOLD)
+        if (value.selection.collapsed) value
         else editSelectedMarkdownStyle(value, InlineTokenKind.BOLD, "**", "**")
 
     /** 기울임 토글. 굵게와 결합할 때 표준 **_..._** 순서로 저장한다. */
     fun toggleItalic(value: TextFieldValue): TextFieldValue =
-        if (value.selection.collapsed) deactivateOrInsert(value, "_", "_", MarkdownStyle.ITALIC)
+        if (value.selection.collapsed) value
         else editSelectedMarkdownStyle(value, InlineTokenKind.ITALIC_UNDERSCORE, "_", "_")
 
     /** 밑줄(`<u></u>`) 토글 */
     fun toggleUnderline(value: TextFieldValue): TextFieldValue =
-        toggleWrap(value, open = "<u>", close = "</u>", style = MarkdownStyle.UNDERLINE)
+        toggleWrap(value, open = "<u>", close = "</u>")
 
     /** 취소선(`~~`) 토글 */
     fun toggleStrikethrough(value: TextFieldValue): TextFieldValue =
-        toggleWrap(value, open = "~~", close = "~~", style = MarkdownStyle.STRIKETHROUGH)
+        toggleWrap(value, open = "~~", close = "~~")
 
     /**
      * 형광펜(`<mark color="...">`) 토글.
@@ -535,58 +535,10 @@ object MarkdownEditActions {
         value: TextFieldValue,
         open: String,
         close: String,
-        style: MarkdownStyle,
     ): TextFieldValue {
-        if (value.selection.collapsed) return deactivateOrInsert(value, open, close, style)
-        val kind = if (style == MarkdownStyle.UNDERLINE) InlineTokenKind.UNDERLINE else InlineTokenKind.STRIKETHROUGH
+        if (value.selection.collapsed) return value
+        val kind = if (open == "<u>") InlineTokenKind.UNDERLINE else InlineTokenKind.STRIKETHROUGH
         return editSelectedMarkdownStyle(value, kind, open, close)
-    }
-
-    /**
-     * 선택 없이 툴바를 눌렀을 때의 동작. 누를 때마다 그 스타일 하나만 켜지고 꺼져야 한다.
-     *
-     * 켜져 있는 상태에서 다시 누르면:
-     * - 아직 아무것도 입력하지 않은 빈 마커 쌍이면 마커째 지운다.
-     *   커서만 밖으로 옮기면 `****` 같은 별표 뭉치가 남고, 거기서 한 번 더 누르면
-     *   `***`(굵게+기울임)로 읽혀 누르지도 않은 기울임까지 켜진다
-     * - 이미 입력한 내용이 있으면 대칭 서식의 끝 공백을 밖으로 옮기고 커서를 이동해 스타일을 끝낸다
-     */
-    private fun deactivateOrInsert(
-        value: TextFieldValue,
-        open: String,
-        close: String,
-        style: MarkdownStyle,
-    ): TextFieldValue {
-        val marker = MarkdownScanner.activeMarkerAt(value, style)
-            ?: return insertEmptyMarker(value, open, close)
-
-        val text = value.text
-        val at = value.selection.min
-        if (!text.startsWith(marker.close, at)) return insertEmptyMarker(value, open, close)
-
-        val isEmptyPair = at >= marker.open.length && text.startsWith(marker.open, at - marker.open.length)
-
-        return if (isEmptyPair) {
-            val newText = text
-                .removeRange(at, at + marker.close.length)
-                .removeRange(at - marker.open.length, at)
-            value.copy(text = newText, selection = TextRange(at - marker.open.length))
-        } else {
-            val before = text.substring(0, at)
-            val trimmed = before.trimEnd(' ', '\t')
-            // 대칭 서식은 끝 공백을 닫는 마커 밖에 남겨 다음 입력의 서식을 종료한다.
-            val newText = if (marker.close == "**" || marker.close == "~~" || marker.close == "_") {
-                trimmed + marker.close + before.substring(trimmed.length) + text.substring(at + marker.close.length)
-            } else text
-            value.copy(text = newText, selection = TextRange(at + marker.close.length))
-        }
-    }
-
-    /** 선택이 없을 때 커서 위치에 빈 마커 쌍을 삽입하고 커서를 그 사이로 이동 */
-    private fun insertEmptyMarker(value: TextFieldValue, open: String, close: String): TextFieldValue {
-        val at = value.selection.min
-        val newText = value.text.replaceRange(at, at, open + close)
-        return value.copy(text = newText, selection = TextRange(at + open.length))
     }
 
 }

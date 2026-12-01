@@ -176,7 +176,7 @@ private data class InlineEditWrapper(
             other.argument?.split(',')?.map { it.trim().toFloatOrNull() })
 }
 
-private val InlineTokenKind.wrapOrder: Int
+internal val InlineTokenKind.wrapOrder: Int
     get() = when (this) {
         InlineTokenKind.LINK -> 0
         InlineTokenKind.HIGHLIGHT -> 1

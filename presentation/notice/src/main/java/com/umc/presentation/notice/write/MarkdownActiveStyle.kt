@@ -67,9 +67,9 @@ object MarkdownScanner {
         val closeStart: Int? = null,
     )
 
-    internal fun openMarkersAt(text: String, at: Int): List<MarkdownOpenMarker> {
+    internal fun openMarkersAt(text: String, at: Int, includeUnfinished: Boolean = false): List<MarkdownOpenMarker> {
         val lineStart = text.lastIndexOf('\n', at - 1) + 1
-        return openMarkers(text, lineStart, at).map {
+        return openMarkers(text, lineStart, at, includeUnfinished).map {
             MarkdownOpenMarker(it.marker, it.close, it.start, MarkdownStyle.CODE in it.styles, it.closeStart)
         }
     }
@@ -113,7 +113,7 @@ object MarkdownScanner {
     }
 
     /** 완성 토큰은 공통 파서로 판별하고, 토큰 사이의 미완성 입력만 보완한다. */
-    private fun openMarkers(text: String, start: Int, end: Int): List<OpenMarker> {
+    private fun openMarkers(text: String, start: Int, end: Int, includeUnfinished: Boolean = true): List<OpenMarker> {
         val open = mutableListOf<OpenMarker>()
         val lineEnd = text.indexOf('\n', start).let { if (it < 0) text.length else it }
 
@@ -125,6 +125,7 @@ object MarkdownScanner {
             .filter { url -> opaque.none { url.first in it } }.toList()
 
         fun scanUnfinished(from: Int, until: Int) {
+            if (!includeUnfinished) return
             var i = from
 
             // 미완성 구간의 끝을 넘는 마커는 아직 입력되지 않은 것으로 취급한다.
@@ -234,7 +235,7 @@ object MarkdownScanner {
     }
 }
 
-private val InlineTokenKind.editStyles: Set<MarkdownStyle>
+internal val InlineTokenKind.editStyles: Set<MarkdownStyle>
     get() = when (this) {
         InlineTokenKind.BOLD, InlineTokenKind.EMPTY_BOLD -> setOf(MarkdownStyle.BOLD)
         InlineTokenKind.BOLD_ITALIC_MIXED, InlineTokenKind.BOLD_ITALIC_TRIPLE,

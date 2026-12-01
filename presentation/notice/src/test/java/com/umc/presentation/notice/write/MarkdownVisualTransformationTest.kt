@@ -269,12 +269,12 @@ class MarkdownVisualTransformationTest {
     }
 
     @Test
-    fun `끝 공백이 있는 굵게와 취소선은 편집 중에도 표시하고 빈 레거시 마커는 읽기에서 구제한다`() {
+    fun `엄격한 편집 파서와 읽기 전용 레거시 공백 구제를 구분한다`() {
         val raw = "**일시: ** 및 ~~취소 ~~ 그리고 ** ** 와 2 * 3"
 
         val editorText = editorParser().parse(raw).transformed.text
-        assertEquals("일시:  및 취소  그리고 ** ** 와 2 * 3", editorText.text)
-        assertTrue(editorText.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertEquals(raw, editorText.text)
+        assertFalse(editorText.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
 
         val readOnlyText = readOnlyParser().parse(raw).transformed.text
         assertEquals("일시:  및 취소  그리고   와 2 * 3", readOnlyText.text)

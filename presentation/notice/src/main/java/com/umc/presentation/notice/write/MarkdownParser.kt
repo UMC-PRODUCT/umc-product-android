@@ -6,7 +6,7 @@ internal object MarkdownParser {
         raw: String,
         start: Int = 0,
         end: Int = raw.length,
-        includeEmptyPairs: Boolean = true,
+        includeEmptyPairs: Boolean = false,
         detectPlainUrls: Boolean = true,
         insideLink: Boolean = false,
     ): List<InlineToken> {
@@ -51,8 +51,8 @@ internal object MarkdownParser {
     }
 
     /** 읽기 모드와 같은 문법으로 마커를 제거하되 스타일·링크·표시 좌표는 생성하지 않는다. */
-    fun plainText(raw: String): String {
-        val source = preprocessForReadOnly(raw)
+    fun plainText(raw: String, normalizeLegacy: Boolean = true): String {
+        val source = if (normalizeLegacy) preprocessForReadOnly(raw) else raw
         return source.split('\n').joinToString("\n") { line ->
             val block = MarkdownBlock.at(line)
             val body = line.substring(block?.prefix?.length ?: 0)
@@ -102,7 +102,7 @@ internal object MarkdownParser {
         region: String,
         from: Int,
         detectPlainUrls: Boolean = true,
-        includeEmptyPairs: Boolean = true,
+        includeEmptyPairs: Boolean = false,
         failedTokens: MutableSet<Long> = HashSet(),
     ): InlineToken? {
         var best: InlineToken? = null
@@ -255,6 +255,10 @@ internal enum class InlineTokenKind(
                 } else url.range.last + 1
                 continue
             }
+            // 첫 기울임이 중간에 닫히면 전체를 굵은 기울임 한 토큰으로 삼키지 않는다.
+            if (this == BOLD_ITALIC_MIXED && text[cursor] == '_' && !text.startsWith(close, cursor)) return fail()
+            if (this == BOLD_ITALIC_TRIPLE && text[cursor] == '*' && !text.startsWith(close, cursor) &&
+                !(text.getOrNull(cursor - 1) == '*' && isMarkdownEscaped(text, cursor - 1))) return fail()
             val isOwnClose = when {
                 this == ITALIC_ASTERISK && text[cursor] == '*' -> {
                     var runEnd = cursor
@@ -271,14 +275,11 @@ internal enum class InlineTokenKind(
                 else -> text.startsWith(close, cursor)
             }
             if (isOwnClose) {
+                if (cursor == innerStart) return fail()
                 // 양끝에서 같은 마커 묶음의 첫 문자를 escape한 리터럴을 부분 서식으로 읽지 않는다.
                 val escapedPrefix = at > 0 && text[at - 1] == open.first() && isMarkdownEscaped(text, at - 1)
                 if (escapedPrefix && text[cursor - 1] == open.first() && isMarkdownEscaped(text, cursor - 1)) return fail()
-                // 작성 중 닫는 마커 직전의 공백도 본문으로 읽어 마커가 갑자기 노출되지 않게 한다.
-                val afterClose = text.getOrNull(cursor + close.length)
-                val trailingSpaceClose = (this == BOLD || this == STRIKETHROUGH) &&
-                    (afterClose == null || afterClose.isWhitespace() || afterClose in ".,!?;:)")
-                if (!text[cursor - 1].isWhitespace() || trailingSpaceClose) {
+                if (!text[cursor - 1].isWhitespace()) {
                     return InlineToken(at, cursor + close.length, open.length, close.length, this)
                 }
                 // 안쪽 공백이 붙은 닫는 마커를 넘어 다음 토큰까지 삼키지 않는다.
@@ -291,7 +292,10 @@ internal enum class InlineTokenKind(
             for (kind in entries) {
                 if (kind.isEmptyPair || kind == this) continue
                 val candidate = kind.tokenAt(text, cursor, failed)
-                if (candidate != null) {
+                val parentClose = if (this == STRIKETHROUGH) text.indexOf(close, cursor + 1) else -1
+                val crossesClose = candidate != null && kind != CODE && kind != LINK && parentClose >= 0 &&
+                    parentClose < candidate.end && !isMarkdownEscaped(text, parentClose)
+                if (candidate != null && !crossesClose) {
                     nested = candidate
                     break
                 }

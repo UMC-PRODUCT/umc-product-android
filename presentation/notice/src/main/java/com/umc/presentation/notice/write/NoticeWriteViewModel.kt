@@ -375,19 +375,24 @@ class NoticeWriteViewModel @Inject constructor(
         updateState { copy(title = title) }
     }
 
-    private fun updateContent(transform: (TextFieldValue) -> TextFieldValue) {
+    private fun updateEditor(transform: (MarkdownEditorState) -> MarkdownEditorState) {
         var rejected = false
         updateState {
-            val next = transform(content)
-            rejected = !isNoticeTextChangeAllowed(content.text, next.text, MAX_CONTENT_LENGTH)
-            if (rejected) this else withContent(next)
+            val next = transform(editorState)
+            val updated = tryWithEditor(next)
+            rejected = updated == null
+            updated ?: this
         }
         if (rejected) emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_CONTENT_TOO_LONG))
     }
 
-    /** 붙여넣기·목록 이어쓰기·이스케이프 삭제를 처리한 결과에 길이 제한을 적용한다. */
+    private fun updateContent(transform: (TextFieldValue) -> TextFieldValue) {
+        updateEditor { it.transform(transform) }
+    }
+
+    /** IME·커서와 본문의 서식 메타데이터를 함께 갱신한다. */
     fun onContentChanged(content: TextFieldValue) {
-        updateContent { previous -> MarkdownEditActions.processContentChange(previous, content) }
+        updateEditor { it.change(content) }
     }
 
     /** 알림 발송 여부 토글 (종 아이콘) */
@@ -403,7 +408,7 @@ class NoticeWriteViewModel @Inject constructor(
     fun onClickAiRefine() = viewModelScope.launch {
         val state = uiState.value
         if (state.isAiProcessing) return@launch
-        val input = prepareNoticeAiInput(state.content.text)
+        val input = prepareNoticeAiInput(state.preparedContent)
         if (input == null) {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.AI_EMPTY_CONTENT))
             return@launch
@@ -474,19 +479,19 @@ class NoticeWriteViewModel @Inject constructor(
     }
 
     fun onClickBold() {
-        updateContent { MarkdownEditActions.toggleBold(it).endComposition() }
+        updateEditor { it.toggle(MarkdownStyle.BOLD) }
     }
 
     fun onClickItalic() {
-        updateContent { MarkdownEditActions.toggleItalic(it).endComposition() }
+        updateEditor { it.toggle(MarkdownStyle.ITALIC) }
     }
 
     fun onClickUnderline() {
-        updateContent { MarkdownEditActions.toggleUnderline(it).endComposition() }
+        updateEditor { it.toggle(MarkdownStyle.UNDERLINE) }
     }
 
     fun onClickStrikethrough() {
-        updateContent { MarkdownEditActions.toggleStrikethrough(it).endComposition() }
+        updateEditor { it.toggle(MarkdownStyle.STRIKETHROUGH) }
     }
 
     fun onClickBullet() {
@@ -499,13 +504,14 @@ class NoticeWriteViewModel @Inject constructor(
 
     /** 형광펜 색상 선택. 고른 색을 적용하고 다음 선택의 기본값으로 기억한다 */
     fun onSelectHighlight(color: MarkdownHighlightColor) {
-        val applied = MarkdownEditActions.toggleHighlight(uiState.value.content, color)
+        val snapshot = uiState.value.editorState.committed().value
+        val applied = MarkdownEditActions.toggleHighlight(snapshot, color)
         // 선택 영역이 없으면 toggleHighlight가 원본을 그대로 돌려준다. 이때는 색도 기록하지 않는다
-        if (applied == uiState.value.content) {
+        if (applied == snapshot) {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_HIGHLIGHT_NEEDS_SELECTION))
             return
         }
-        if (!isNoticeTextChangeAllowed(uiState.value.content.text, applied.text, MAX_CONTENT_LENGTH)) {
+        if (!isNoticeTextChangeAllowed(uiState.value.preparedContent, MarkdownEditActions.sanitizeForSubmit(applied.text), MAX_CONTENT_LENGTH)) {
             emitEvent(NoticeWriteEvent.ShowError(AppStrings.NOTICE_WRITE_CONTENT_TOO_LONG))
             return
         }
@@ -763,6 +769,7 @@ data class NoticeWriteUiState(
     val organizationGisuId: Int? = null,
     val title: String = "",
     val content: TextFieldValue = TextFieldValue(),
+    val editorFormatting: MarkdownEditorFormatting = MarkdownEditorFormatting(),
     val hasSubmitContent: Boolean = MarkdownParser.hasMeaningfulBody(MarkdownEditActions.sanitizeForSubmit(content.text)),
     val sendNotification: Boolean = true,
     /** 상세에서 불러온 필독 여부. 수정 저장 시 그대로 돌려보낸다 */
@@ -835,21 +842,34 @@ data class NoticeWriteUiState(
     val isTargetLocked: Boolean
         get() = isEditMode || createdNoticeId != null
 
-    // 전송용 문자열은 제출 시 생성한다. 커서·제목 변경은 기존 본문 검증 결과를 유지한다.
-    val preparedContent: String
-        get() = MarkdownEditActions.sanitizeForSubmit(content.text)
+    val editorState: MarkdownEditorState
+        get() = MarkdownEditorState(content, editorFormatting)
 
-    /** 본문 갱신은 이 경로를 사용해 문자열이 달라질 때만 등록 검증을 다시 계산한다. */
-    fun withContent(value: TextFieldValue): NoticeWriteUiState = copy(
-        content = value,
-        hasSubmitContent = if (content.text == value.text) hasSubmitContent else
-            MarkdownParser.hasMeaningfulBody(MarkdownEditActions.sanitizeForSubmit(value.text)),
+    // 표시 중인 관리 구간도 같은 직렬화 결과로 본문·길이·요청 값을 검증한다.
+    val preparedContent: String
+        get() = MarkdownEditActions.sanitizeForSubmit(editorState.serialized().text)
+
+    /** 마커를 포함한 실제 제출 길이로 검사하고 거절 시 문자열·서식 상태를 모두 보존한다. */
+    fun tryWithEditor(state: MarkdownEditorState): NoticeWriteUiState? {
+        val next = MarkdownEditActions.sanitizeForSubmit(state.serialized().text)
+        return if (isNoticeTextChangeAllowed(preparedContent, next, NoticeWriteViewModel.MAX_CONTENT_LENGTH)) withEditor(state, next) else null
+    }
+
+    fun withContent(value: TextFieldValue): NoticeWriteUiState = withEditor(MarkdownEditorState(value))
+
+    fun withEditor(state: MarkdownEditorState): NoticeWriteUiState = withEditor(state, prepared = null)
+
+    private fun withEditor(state: MarkdownEditorState, prepared: String?): NoticeWriteUiState = copy(
+        content = state.value,
+        editorFormatting = state.formatting,
+        hasSubmitContent = if (content.text == state.value.text && editorFormatting == state.formatting) hasSubmitContent else
+            MarkdownParser.hasMeaningfulBody(prepared ?: MarkdownEditActions.sanitizeForSubmit(state.serialized().text)),
     )
 
     // 본문은 마크다운 기호를 포함한 전송 원문 길이로 검사한다.
     val isTextLengthValid: Boolean
         get() = title.length <= NoticeWriteViewModel.MAX_TITLE_LENGTH &&
-                content.text.length <= NoticeWriteViewModel.MAX_CONTENT_LENGTH
+                preparedContent.length <= NoticeWriteViewModel.MAX_CONTENT_LENGTH
 
     // 수신 대상이 잠겨 있으면 카테고리/분류 조건 제외
     val enableRegister: Boolean

@@ -25,3 +25,24 @@ fun NoticeMarkdownDetailShot() {
 fun NoticeMarkdownCardShot() {
     UmcTheme { NoticeMarkdownCardPreview() }
 }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+fun NoticeMarkdownLiteralShot() {
+    UmcTheme { NoticeMarkdownLiteralPreview() }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+fun NoticeMarkdownPendingShot() {
+    UmcTheme { NoticeMarkdownPendingPreview() }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+fun NoticeMarkdownManagedShot() {
+    UmcTheme { NoticeMarkdownManagedPreview() }
+}

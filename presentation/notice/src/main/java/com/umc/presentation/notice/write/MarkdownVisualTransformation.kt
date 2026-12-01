@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 
 /**
  * 마크다운 원문에서 마커 문자를 숨기고 스타일만 입혀 보여주는 VisualTransformation.
- * 화면에는 마커가 보이지 않지만 실제 TextFieldValue(서버 전송값)에는 그대로 남는다.
+ * 완성된 서식 마커는 숨기고, 입력 대기/관리 구간은 별도 상태로 표시한다. 서버 값은 직렬화기가 만든다.
  * 문법은 iOS(umc-product-iOS)의 공지 본문 마크다운 스펙과 일치시킨다.
  *
  * - 편집 모드([isReadOnly] = false): 커서가 숨겨진 마커 경계에 놓이면 토큰 안쪽으로 매핑하고,
@@ -36,6 +36,7 @@ class MarkdownVisualTransformation(
     private val linkColor: Color,
     private val isReadOnly: Boolean = false,
     private val onOpenUrl: ((String) -> Unit)? = null,
+    private val managedRuns: List<MarkdownManagedRun> = emptyList(),
 ) : VisualTransformation {
 
     override fun filter(text: AnnotatedString): TransformedText = parse(text.text).transformed
@@ -49,9 +50,30 @@ class MarkdownVisualTransformation(
         val links = mutableListOf<LinkRange>()
         val quoteLines = mutableListOf<IntRange>()
 
-        collectBlocks(source, hidden, replaced, spans, links, quoteLines)
-        if (!isReadOnly) {
-            hideOrphanMarkers(source, hidden)
+        val analysis = if (isReadOnly) source else MarkdownWriteSerializer.mask(source, managedRuns)
+        collectBlocks(analysis, hidden, replaced, spans, links, quoteLines)
+        if (!isReadOnly) managedRuns.forEach { run ->
+            val start = run.start.coerceIn(0, source.length)
+            val end = run.end.coerceIn(start, source.length)
+            val styles = run.styles
+            val blockWeight = spans.lastOrNull { !it.isInline && start >= it.start && start < it.end }?.style?.fontWeight ?: FontWeight.Normal
+            val linkLabel = MarkdownParser.descendants(MarkdownParser.parseInline(analysis))
+                .any { it.kind == InlineTokenKind.LINK && start >= it.innerStart && end <= it.innerEnd }
+            val decorations = buildList {
+                if (MarkdownStyle.UNDERLINE in styles || linkLabel) add(TextDecoration.Underline)
+                if (MarkdownStyle.STRIKETHROUGH in styles) add(TextDecoration.LineThrough)
+            }
+            val body = source.substring(start, end)
+            val leading = if (MarkdownStyle.CODE in styles) 0 else body.takeWhile { it == ' ' || it == '\t' }.length
+            val trailing = if (MarkdownStyle.CODE in styles) 0 else body.takeLastWhile { it == ' ' || it == '\t' }.length
+            spans += SpanRange(SpanStyle(fontWeight = blockWeight, fontStyle = FontStyle.Normal,
+                textDecoration = if (linkLabel) TextDecoration.Underline else TextDecoration.None), start, end)
+            if (leading + trailing < body.length) spans += SpanRange(SpanStyle(
+                fontWeight = if (MarkdownStyle.BOLD in styles) FontWeight.Bold else blockWeight,
+                fontStyle = if (MarkdownStyle.ITALIC in styles) FontStyle.Italic else FontStyle.Normal,
+                textDecoration = if (decorations.isEmpty()) TextDecoration.None else TextDecoration.combine(decorations),
+                fontFamily = if (MarkdownStyle.CODE in styles) FontFamily.Monospace else null,
+            ), start + leading, end - trailing)
         }
         val normalizedHidden = normalizeHiddenRanges(hidden)
 
@@ -128,26 +150,6 @@ class MarkdownVisualTransformation(
         }
     }
 
-    /**
-     * 토큰으로 짝이 맞지 않아 남은 태그형 마커를 숨긴다.
-     *
-     * 글자를 지우다 한쪽 마커만 남으면(`<mark ...>가나` 처럼) 토큰이 성립하지 않아
-     * 마커가 화면에 그대로 드러난다. 이스케이프된 `\<u\>` 등은 건드리지 않는다.
-     */
-    private fun hideOrphanMarkers(raw: String, hidden: MutableList<HiddenRange>) {
-        val codeRanges = markdownCodeRanges(raw)
-        MARKDOWN_TAG_MARKER.findAll(raw).forEach { match ->
-            val start = match.range.first
-            if (isMarkdownEscaped(raw, start) || codeRanges.any { start in it }) return@forEach
-            val end = match.range.last + 1
-            val alreadyHidden = hidden.any { it.start <= start && end <= it.end }
-            if (!alreadyHidden) {
-                // 여는 태그는 커서를 뒤(안쪽)로, 닫는 태그는 앞으로 보내야 이어서 입력하기 자연스럽다
-                hidden += HiddenRange(start, end, mapAfter = !match.value.startsWith("</"))
-            }
-        }
-    }
-
     /** 연속된 인용 줄을 하나의 블록으로 병합 (iOS도 연속 인용을 한 덩어리로 그린다) */
     private fun mergeQuoteBlocks(lines: List<IntRange>, raw: String): List<IntRange> {
         if (lines.isEmpty()) return emptyList()
@@ -179,7 +181,7 @@ class MarkdownVisualTransformation(
         spans: MutableList<SpanRange>,
         links: MutableList<LinkRange>,
         tokens: List<InlineToken> = MarkdownParser.parseInline(
-            raw, regionStart, regionEnd, includeEmptyPairs = !isReadOnly,
+            raw, regionStart, regionEnd, includeEmptyPairs = false,
             detectPlainUrls = true, insideLink = insideLink,
         ),
     ) {
@@ -275,10 +277,7 @@ class MarkdownVisualTransformation(
                     hidden += HiddenRange(innerEnd, closeEnd, mapAfter = false)
                     val decorations = inheritedDecorations + token.kind.decorations
                     token.kind.spanStyle(linkColor, decorations, token.argument)?.let { style ->
-                        val styledEnd = if (token.kind == InlineTokenKind.BOLD || token.kind == InlineTokenKind.STRIKETHROUGH) {
-                            innerEnd - raw.substring(innerStart, innerEnd).takeLastWhile { it == ' ' || it == '\t' }.length
-                        } else innerEnd
-                        spans += SpanRange(style, innerStart, styledEnd)
+                        spans += SpanRange(style, innerStart, innerEnd)
                     }
                     collectInline(
                         raw = raw,
@@ -474,6 +473,7 @@ class MarkdownRenderer(
     linkColor: Color,
     isReadOnly: Boolean = false,
     onOpenUrl: ((String) -> Unit)? = null,
+    managedRuns: List<MarkdownManagedRun> = emptyList(),
 ) {
 
     private val transformation = MarkdownVisualTransformation(
@@ -481,6 +481,7 @@ class MarkdownRenderer(
         linkColor = linkColor,
         isReadOnly = isReadOnly,
         onOpenUrl = onOpenUrl,
+        managedRuns = managedRuns,
     )
 
     private var cachedRaw: String? = null

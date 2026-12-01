@@ -46,7 +46,7 @@ class MarkdownParserTest {
         listOf("** a **", "*** ***", "**_ a _**", "**a", "_a").forEach { raw ->
             assertTrue(raw, MarkdownParser.parseInline(raw, includeEmptyPairs = false).isEmpty())
         }
-        assertTrue(MarkdownParser.parseInline("<u></u>").single().kind.isEmptyPair)
+        assertTrue(MarkdownParser.parseInline("<u></u>").isEmpty())
         assertTrue(MarkdownParser.parseInline("<u></u>", includeEmptyPairs = false).isEmpty())
     }
 

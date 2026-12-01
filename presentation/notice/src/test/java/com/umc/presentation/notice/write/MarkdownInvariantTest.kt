@@ -17,7 +17,7 @@ class MarkdownInvariantTest {
     private val reader = MarkdownVisualTransformation(Color.Gray, Color.Blue, isReadOnly = true)
 
     @Test
-    fun `개행 ZWS 미완성 문법이 섞여도 저장은 멱등이고 정규화 외 원문을 보존한다`() {
+    fun `개행 ZWS 공백 서식이 섞여도 저장은 멱등이고 본문 의미를 보존한다`() {
         val random = Random(40401)
         val fragments = listOf("가", " ", "\r", "\n", "\r\n", "\u200B", "**", "_", "~~", "\\",
             "<u>", "</u>", "<mark>", "</mark>", "[ ](https://a.dev)", "`", "1. ", "- ")
@@ -25,7 +25,8 @@ class MarkdownInvariantTest {
             val raw = buildString { repeat(random.nextInt(1, 35)) { append(fragments.random(random)) } }
             val message = "seed=40401 case=$case raw=${raw.escape()}"
             val saved = MarkdownEditActions.sanitizeForSubmit(raw)
-            assertEquals(message, raw.replace("\r\n", "\n").replace('\r', '\n').replace("\u200B", ""), saved)
+            val normalized = raw.replace("\r\n", "\n").replace('\r', '\n').replace("\u200B", "")
+            assertEquals(message, editor.parse(normalized).transformed.text.text, editor.parse(saved).transformed.text.text)
             assertEquals(message, saved, MarkdownEditActions.sanitizeForSubmit(saved))
         }
     }

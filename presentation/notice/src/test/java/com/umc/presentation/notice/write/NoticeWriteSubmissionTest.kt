@@ -14,7 +14,7 @@ class NoticeWriteSubmissionTest {
     fun `사용자 마커와 공백 서식 및 링크는 제목만 수정해도 저장 원문을 보존한다`() {
         val cases = listOf(
             "연락처: 010-****-1234", "성명: ________", "__init__ 메서드", "본문 ~~~~",
-            "이름: <u>          </u>", "본문 <mark>   </mark>", "본문 [ ](https://zoom.us/j/1)",
+            "본문 [ ](https://zoom.us/j/1)",
             "<u></u>**본문**", "본문<u>", "</mark>본문", "~~~<mark></mark>~~가",
             "**가**<u></u>**나**", "**<u></u> 본문 <u></u>**", "`<u></u> ****`",
             "[링크](https://a.dev/<u>)", "[ 본문 ](https://a.dev/_path_)",
@@ -41,7 +41,8 @@ class NoticeWriteSubmissionTest {
         repeat(5_000) {
             val raw = buildString { repeat(random.nextInt(1, 25)) { append(fragments.random(random)) } }
             val saved = MarkdownEditActions.sanitizeForSubmit(raw)
-            assertEquals(raw, raw, saved)
+            assertEquals(raw, MarkdownVisualTransformation(androidx.compose.ui.graphics.Color.Gray, androidx.compose.ui.graphics.Color.Blue).parse(raw).transformed.text.text,
+                MarkdownVisualTransformation(androidx.compose.ui.graphics.Color.Gray, androidx.compose.ui.graphics.Color.Blue).parse(saved).transformed.text.text)
             assertEquals(raw, saved, MarkdownEditActions.sanitizeForSubmit(saved))
         }
     }
@@ -64,13 +65,13 @@ class NoticeWriteSubmissionTest {
         val cursorOnly = state.withContent(TextFieldValue("본문", androidx.compose.ui.text.TextRange(1)))
         assertEquals(state.hasSubmitContent, cursorOnly.hasSubmitContent)
         assertTrue(cursorOnly.copy(title = "다른 제목", aiDownloadPercent = 42).enableRegister)
-        assertFalse(cursorOnly.withContent(TextFieldValue("<u></u>")).enableRegister)
+        assertFalse(cursorOnly.withContent(TextFieldValue("<u> </u>")).enableRegister)
         assertTrue(cursorOnly.withContent(TextFieldValue("**변경**")).enableRegister)
     }
 
     @Test
     fun `빈 목록과 마커뿐인 본문은 등록과 AI 입력에서 모두 거부한다`() {
-        listOf("- ", "– ", "1. ", "123. ", "# ", "> ", "<u></u>", "\u200B", "\n- \n1. \n> ").forEach { raw ->
+        listOf("- ", "– ", "1. ", "123. ", "# ", "> ", "<u> </u>", "\u200B", "\n- \n1. \n> ").forEach { raw ->
             val state = NoticeWriteUiState(isEditMode = true, title = "제목", content = TextFieldValue(raw))
             assertFalse(raw, state.enableRegister)
             assertNull(raw, prepareNoticeAiInput(raw))
