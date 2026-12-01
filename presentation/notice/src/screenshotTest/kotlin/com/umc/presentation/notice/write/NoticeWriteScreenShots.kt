@@ -30,6 +30,13 @@ fun NoticeWriteScreenSuperAdminShot() {
 }
 
 @PreviewTest
+@Preview(showBackground = true)
+@Composable
+fun NoticeHighlightMenuShot() {
+    UmcTheme { NoticeHighlightMenuPreview() }
+}
+
+@PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 900)
 @Composable
 fun NoticeWriteSingleCategoryShot() {

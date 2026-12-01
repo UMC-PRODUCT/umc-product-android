@@ -24,6 +24,25 @@ class NoticeWriteTextLimitTest {
     )
 
     @Test
+    fun `빈 태그를 포함한 원문이 한도를 넘으면 등록을 차단한다`() {
+        val raw = "<u></u>" + "가".repeat(2_994)
+        val state = validState.withContent(TextFieldValue(raw))
+        assertTrue(state.preparedContent.length > 3_000)
+        assertTrue(state.hasSubmitContent)
+        assertFalse(state.isTextLengthValid)
+        assertFalse(state.enableRegister)
+    }
+
+    @Test
+    fun `한도 이내라도 입력 대기 서식만 있으면 등록을 차단한다`() {
+        val state = validState.withEditor(MarkdownEditorState().toggle(MarkdownStyle.BOLD))
+        assertTrue(state.isTextLengthValid)
+        assertFalse(state.hasSubmitContent)
+        assertFalse(state.enableRegister)
+        assertTrue(state.withContent(TextFieldValue("**본문**")).enableRegister)
+    }
+
+    @Test
     fun `생성 수정 재시도에서 제목 255자 본문 3000자를 허용한다`() {
         modes.forEach {
             assertTrue(it.isTextLengthValid)
@@ -43,7 +62,7 @@ class NoticeWriteTextLimitTest {
     @Test
     fun `생성 수정 재시도에서 본문 3001자를 차단한다`() {
         modes.forEach {
-            val state = it.copy(content = TextFieldValue("나".repeat(3_001)))
+            val state = it.withContent(TextFieldValue("나".repeat(3_001)))
             assertFalse(state.isTextLengthValid)
             assertFalse(state.enableRegister)
         }
@@ -52,7 +71,7 @@ class NoticeWriteTextLimitTest {
     @Test
     fun `빈 값과 제출 중에는 길이가 유효해도 등록할 수 없다`() {
         assertFalse(validState.copy(title = " ").enableRegister)
-        assertFalse(validState.copy(content = TextFieldValue("\n")).enableRegister)
+        assertFalse(validState.withContent(TextFieldValue("\n")).enableRegister)
         assertFalse(validState.copy(isSubmitting = true).enableRegister)
     }
 
@@ -108,13 +127,17 @@ class NoticeWriteTextLimitTest {
     }
 
     @Test
-    fun `개행으로 자동 추가되는 닫는 마커도 본문 길이에 포함한다`() {
-        val text = "**" + "가".repeat(2_997)
-        val previous = TextFieldValue(text, TextRange(text.length))
-        val input = TextFieldValue(text + "\n", TextRange(text.length + 1))
-        val adjusted = MarkdownEditActions.closeMarkersOnNewline(previous, input)
-        assertTrue(input.text.length == 3_000)
-        assertFalse(isNoticeTextChangeAllowed(previous.text, adjusted.text, 3_000))
+    fun `대기 서식의 직렬화 마커와 개행도 실제 제출 길이에 포함한다`() {
+        val raw = "가".repeat(2_996)
+        val state = raw.fold(MarkdownEditorState().toggle(MarkdownStyle.BOLD)) { editor, char ->
+            val text = editor.value.text + char
+            editor.change(TextFieldValue(text, TextRange(text.length)))
+        }
+        val previous = NoticeWriteUiState(isEditMode = true, title = "제목").withEditor(state)
+        assertTrue(previous.preparedContent.length == 3_000)
+        val next = state.change(TextFieldValue(raw + "\n", TextRange(raw.length + 1)))
+        assertTrue(next.serialized().text.length == 3_001)
+        assertTrue(previous.tryWithEditor(next) == null)
     }
 
     @Test
