@@ -110,32 +110,10 @@ class NoticeViewModel @Inject constructor(
         getUserInfoUseCase().collect { userInfo ->
             cachedUserInfo = userInfo
             if (userInfo.isSuperAdmin && allGisus.isEmpty() && !isLoadingAllGisus) loadAllGisus()
-            val dropdownList = createDropDownList(userInfo)
+            val dropdownList = buildNoticeGisuOptions(userInfo, allGisus)
             updateGisuOptions(userInfo, dropdownList)
             refreshNoticeList()
         }
-    }
-
-    /** Super Admin은 전체 기수, 그 외에는 챌린저 기록과 역할이 있는 기수를 표시한다. */
-    private fun createDropDownList(userInfo: UserInfo): List<GisuItem> {
-        val recordGisus = userInfo.challengerRecords.map { record ->
-            GisuItem(
-                gisuId = record.gisuId.toInt(),
-                generation = record.gisu.toInt(),
-                isActive = false
-            )
-        }
-        val roleGisus = userInfo.roles.map { role ->
-            GisuItem(gisuId = role.gisuId.toInt(), generation = role.gisu.toInt())
-        }
-        val currentGisu = userInfo.currentGisuMemberInfo?.let { current ->
-            GisuItem(gisuId = current.gisuId.toInt(), generation = current.generation.toInt())
-        }
-        return (if (userInfo.isSuperAdmin) allGisus + recordGisus + roleGisus + listOfNotNull(currentGisu)
-                else recordGisus + roleGisus + listOfNotNull(currentGisu))
-            .filter { it.gisuId > 0 && it.generation > 0 }
-            .distinctBy { it.gisuId }
-            .sortedByDescending { it.generation }
     }
 
     private fun loadAllGisus() {
@@ -148,7 +126,7 @@ class NoticeViewModel @Inject constructor(
                     response = getSearchGisusUseCase(),
                     successCallback = { result ->
                         allGisus = result.gisuList
-                        cachedUserInfo?.let { updateGisuOptions(it, createDropDownList(it)) }
+                        cachedUserInfo?.let { updateGisuOptions(it, buildNoticeGisuOptions(it, allGisus)) }
                         refreshNoticeList()
                     },
                     errorCallback = { fail -> updateState { copy(errorMessage = fail.message) } },
@@ -477,6 +455,23 @@ class NoticeViewModel @Inject constructor(
             else -> NOTICE_TAB_CHALLENGER
         }
     }
+}
+
+/**
+ * 조회 기수는 본인의 참여 이력과 역할로 구성한다. Super Admin은 서버 전체 기수도 포함한다.
+ * currentGisuMemberInfo는 참여하지 않은 활성 기수도 반환되므로 조회 근거로 사용하지 않는다.
+ */
+internal fun buildNoticeGisuOptions(userInfo: UserInfo, allGisus: List<GisuItem>): List<GisuItem> {
+    val recordGisus = userInfo.challengerRecords.map { record ->
+        GisuItem(gisuId = record.gisuId.toInt(), generation = record.gisu.toInt())
+    }
+    val roleGisus = userInfo.roles.map { role ->
+        GisuItem(gisuId = role.gisuId.toInt(), generation = role.gisu.toInt())
+    }
+    return (if (userInfo.isSuperAdmin) allGisus + recordGisus + roleGisus else recordGisus + roleGisus)
+        .filter { it.gisuId > 0 && it.generation > 0 }
+        .distinctBy { it.gisuId }
+        .sortedByDescending { it.generation }
 }
 
 internal fun clearNoticeList(state: NoticeUiState): NoticeUiState = state.copy(
